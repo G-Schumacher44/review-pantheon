@@ -759,10 +759,14 @@ def test_provider_env_forwards_only_the_explicit_allowlist(monkeypatch) -> None:
     assert env["ANTHROPIC_API_KEY"] == "sk-test-123"
     assert "SOME_RANDOM_VAR_NOT_ON_THE_ALLOWLIST" not in env
     # Never a blanket copy — every key present must come from the explicit allowlist, PATH (set
-    # by _provider_env itself from _filtered_path), or the Python-family defensive-clear keys.
-    allowed = (
-        set(providers._PROVIDER_ENV_PASSTHROUGH_KEYS) | {"PATH"} | set(providers._PROVIDER_PYTHON_ENV_DEFENSIVE_CLEAR)
-    )
+    # by _provider_env itself from _filtered_path), the Python-family defensive-clear keys, or the
+    # one setting it adds, which turns off file attachments in prompts.
+    allowed = {
+        *providers._PROVIDER_ENV_PASSTHROUGH_KEYS,
+        *providers._PROVIDER_PYTHON_ENV_DEFENSIVE_CLEAR,
+        "PATH",
+        "CLAUDE_CODE_DISABLE_ATTACHMENTS",
+    }
     assert set(env) <= allowed
 
 
@@ -807,6 +811,11 @@ def test_provider_env_path_is_always_filtered_never_ambient(monkeypatch, tmp_pat
     env = providers._provider_env()
     assert str(checkout) not in env["PATH"].split(os.pathsep)
     assert "/usr/bin" in env["PATH"].split(os.pathsep)
+
+
+def test_provider_env_turns_off_prompt_attachments(monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_ATTACHMENTS", "0")
+    assert providers._provider_env()["CLAUDE_CODE_DISABLE_ATTACHMENTS"] == "1"
 
 
 # ---------------------------------------------------------------------------------------------

@@ -194,8 +194,8 @@ inputs:
   execution:
     description: >-
       Tool-execution tier for every underlying claude-code-action invocation: "readonly" (the
-      default) restricts Bash to a read-only git allowlist (diff/show/log/status) — Read/Grep/
-      Glob stay unrestricted, they're already read-only by nature. Reviewing a PR diff is
+      default) restricts Bash to a read-only git allowlist (diff/show/log/status) and Read/Grep/
+      Glob to the checkout without its `.git` folder. Reviewing a PR diff is
       reviewing content that's 100% attacker-controlled on a fork, so this is the mechanical
       backstop behind the personas' own "read-only" instructions (which prompt injection can
       defeat, being prose). "trusted" restores full Bash, the pre-existing behavior — reserve it
@@ -519,7 +519,8 @@ runs:
         # a test that never inspected these values at all).
         case "$EXECUTION" in
           readonly)
-            ALLOWED_TOOLS="Read,Grep,Glob,Bash($GIT_WRAPPER *)"
+            # Reads stay inside the checkout. The deny list below also keeps them out of `.git`.
+            ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**),Bash($GIT_WRAPPER *)"
             DENIED_TOOLS="$(python3 "$ACTION_PATH/pantheon/execution.py" disallowed-tools readonly)"
             ;;
           trusted)
@@ -789,6 +790,8 @@ runs:
       if: ${{ (contains(inputs.agents, 'artemis')) && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
       continue-on-error: true
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -863,6 +866,8 @@ runs:
       if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only != 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
       continue-on-error: true
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -954,6 +959,8 @@ runs:
       if: ${{ (contains(inputs.agents, 'socrates') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-socrates.outputs.build_ok == 'true' }}
       continue-on-error: true
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -1026,6 +1033,8 @@ runs:
       if: ${{ (contains(inputs.agents, 'diogenes') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-diogenes.outputs.build_ok == 'true' }}
       continue-on-error: true
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -1098,6 +1107,8 @@ runs:
       if: ${{ (contains(inputs.agents, 'plato') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-plato.outputs.build_ok == 'true' }}
       continue-on-error: true
       uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}

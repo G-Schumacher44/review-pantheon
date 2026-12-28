@@ -111,8 +111,8 @@ def test_checkout_does_not_persist_credentials() -> None:
 
     Third instance of this shape in this file (permissions and triggers were the first two):
     a presence check passes as soon as one occurrence is right. A second `actions/checkout`
-    added without the option would persist the token into `.git/config`, where the reviewer —
-    which is not path-scoped — can read it. Parse the steps and require it on each one.
+    added without the option would persist the token into `.git/config`, where a reviewer under the
+    trusted tier can read it. Parse the steps and require it on each one.
     """
     for name, body in _both():
         # Split on step boundaries ("- uses:" / "- name:" at list-item indentation).
@@ -124,7 +124,7 @@ def test_checkout_does_not_persist_credentials() -> None:
             assert re.search(r"^\s*persist-credentials:\s*false\s*$", step, re.M), (
                 f"{name}: actions/checkout step #{idx + 1} does not set "
                 "persist-credentials: false — that checkout writes the workflow token into "
-                ".git/config, which the reviewer can read (Read/Grep/Glob are not path-scoped)"
+                ".git/config, which the reviewer can read under the trusted tier"
             )
 
 
@@ -139,8 +139,9 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
     """
     action = (ROOT / "action.yml").read_text(encoding="utf-8")
 
-    assert re.search(r'readonly\)\s*\n\s*ALLOWED_TOOLS="Read,Grep,Glob,Bash\(\$GIT_WRAPPER \*\)"', action), (
-        "readonly must scope Bash to the wrapper prefix with Read/Grep/Glob unrestricted"
+    readonly = action.split("          readonly)\n")[1].split(";;")[0]
+    assert 'ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**),Bash($GIT_WRAPPER *)"' in readonly, (
+        "readonly must scope Bash to the wrapper prefix and Read/Grep/Glob to the checkout"
     )
     assert re.search(r"trusted\)\s*\n\s*ALLOWED_TOOLS='Read,Grep,Glob,Bash'", action), "trusted must grant full Bash"
     # The deny list must be sourced from the single Python function, not duplicated in YAML.
@@ -157,6 +158,16 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
         "DENIED_TOOLS must be passed through to claude_args — computing it and not passing it "
         "is the exact silent-reopen this test exists to catch"
     )
+
+
+def test_every_reviewer_step_turns_off_prompt_attachments() -> None:
+    """The prompt quotes the PR, so its text has to stay text."""
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    steps = re.split(r"^    - name: ", action, flags=re.M)
+    reviewers = [step for step in steps if "uses: anthropics/claude-code-action@" in step]
+    assert len(reviewers) == 5
+    for step in reviewers:
+        assert re.search(r'^        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"', step, re.M), step.splitlines()[0]
 
 
 def test_the_git_wrapper_survives_the_upstream_deny_list(tmp_path) -> None:

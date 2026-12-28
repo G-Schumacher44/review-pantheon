@@ -60,7 +60,7 @@ exec-surface matrix — what the wrapper validates and what it rejects.
 ### Built-in read commands denied under `readonly`
 
 Claude Code auto-approves a built-in set of read commands before `--allowedTools` is consulted, in
-every permission mode: `ls`, `cat`, `echo`, `pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`,
+every permission mode: `ls`, `cat`, `echo`, `pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`,
 `diff`, `stat`, `du`, `cd`, and `git`. Under `readonly` those are denied explicitly, so each is
 forced back through the allowlist and fails closed; `git` is denied deliberately, routing every git
 read through the wrapper (invoked by its own absolute path, never a bareword) instead. `trusted`
@@ -68,10 +68,18 @@ emits no deny list — full Bash is that tier's explicit opt-in, for reviewing y
 from your own checkout (this repo's own CI uses it exactly that way) and never for a fork PR you
 don't control.
 
-**The honest limit: `Read`, `Grep`, and `Glob` are not path-scoped at all.** They can read any path
-the process can read; nothing in this tier confines them, and on the CLI surface that is by design —
-the provider runs from a neutral scratch directory and the prompt hands the agent the checkout's
-absolute path. The neutral cwd is not a read boundary. What it does buy is config isolation: a
+### What the reviewers can read under `readonly`
+
+- **Published action:** `Read`, `Grep` and `Glob` work inside the checkout only, except any `.git`
+  folder.
+- **CLI:** the three tools can read any path your user can read, except `.git` folders. The provider
+  runs from a neutral scratch directory and the prompt hands the agent the checkout's absolute path.
+- **Both:** file attachments in prompts are switched off, so text in a PR is only ever text.
+
+**Under `trusted`** the path limits don't apply: full Bash can read whatever the job can, including
+the GitHub token and the model credential it runs with.
+
+On the CLI, the neutral cwd is not a read boundary. What it does buy is config isolation: a
 repo-supplied `.claude/settings.json` hook, `.mcp.json` server, or `env` block is not discovered,
 because discovery keys off the working directory. None of this eliminates a schema-valid, deceptive
 verdict from an agent that injected content has fully compromised — an accepted, documented limit,

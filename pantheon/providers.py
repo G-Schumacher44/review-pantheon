@@ -730,6 +730,8 @@ def _provider_env(repo_root: str | None = None) -> dict[str, str]:
                 continue
         env[key] = value
     env.update(_PROVIDER_PYTHON_ENV_DEFENSIVE_CLEAR)
+    # Prompt text stays text: the prompt quotes the PR, so file attachments are off.
+    env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] = "1"
     return env
 
 

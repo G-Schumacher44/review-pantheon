@@ -135,7 +135,7 @@ docstring and `tests/test-git-readonly-wrapper.sh`.
 
 **The built-in bypass — now denied under `readonly`.** Claude Code auto-approves a built-in set of
 read commands before `--allowedTools` is consulted, in every permission mode: `ls`, `cat`, `echo`,
-`pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and bare
+`pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and bare
 read-only `git` forms. Those never reach the wrapper, so none of the forced-environment
 protections above applied to them.
 
@@ -143,7 +143,7 @@ protections above applied to them.
 precedence — so a bare `git status` or `cat` is refused rather than auto-approved. If you see a
 command refused under `readonly` that you expected to work, this is why, and it is intended;
 `trusted` restores full Bash. Note the scope: this closes the Bash path only. `Read`/`Grep`/`Glob`
-remain allowed and are **not path-scoped** — the neutral working directory is not a read
+remain allowed on every path but `.git` folders — the neutral working directory is not a read
 boundary, and the prompt deliberately hands the agent the checkout's absolute path to reach the
 repo with. What the neutral cwd buys is config isolation, not read confinement. See
 [SECURITY.md's "Execution tiers"](../SECURITY.md#execution-tiers) for the full scope note and

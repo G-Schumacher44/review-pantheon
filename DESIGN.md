@@ -498,7 +498,8 @@ history, not here — a contract describes what's true now, not how it got that 
   scoped by an `execution` setting: `readonly` (the default — `gate.conf`'s `execution=`, the
   CLI's `--execution` flag, or `action.yml`'s `execution` input) restricts Bash to exactly one
   Claude Code permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
-  wrapper — with Read/Grep/Glob left unrestricted (already read-only by nature). `trusted`
+  wrapper. Read/Grep/Glob never reach a `.git` folder, and on the
+  Action they stay inside the checkout. `trusted`
   restores full Bash, the pre-existing v1 behavior. Reviewing a fork PR's diff means reviewing
   100%-attacker-controlled content; an agent that prompt injection can steer into running an
   arbitrary shell command is a code-execution primitive, not a review gate, so `readonly` is the
@@ -506,7 +507,7 @@ history, not here — a contract describes what's true now, not how it got that 
   for own-repo/trusted-author use only, never for reviewing a fork PR you don't control.
   - **The allowlist is only half of it: the built-in bypass is denied too.** Claude Code
     auto-approves a small built-in set of read commands — `ls`, `cat`, `echo`, `pwd`, `head`,
-    `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and read-only forms of
+    `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and read-only forms of
     `git` — *before* `--allowedTools` is consulted, in every permission mode including `dontAsk`.
     Under `readonly` that is a second path to the checkout that never reaches the wrapper's argv
     validation. `pantheon.execution.disallowed_tools_for()` emits a deny rule per entry in
@@ -568,8 +569,8 @@ history, not here — a contract describes what's true now, not how it got that 
     vector → neutralization → verification status). Read that module directly rather than
     duplicating the table here.
 - **Provider processes launch from a neutral cwd, never the repo checkout — the CLI (Python)
-  lane.** *(It is a config-discovery boundary, NOT a read boundary: `Read`/`Grep`/`Glob` are not
-  path-scoped and the prompt deliberately hands the agent the checkout's absolute path to reach
+  lane.** *(It is a config-discovery boundary, NOT a read boundary: on this lane `Read`/`Grep`/`Glob` are
+  kept out of `.git` folders only, and the prompt deliberately hands the agent the checkout's absolute path to reach
   the repo with. Reading it as a read confinement is the wrong inference and SECURITY.md once
   made it.)* (The Action surface gets the identical protection through a DIFFERENT mechanism,
   since a `uses:` step can't be cwd-relocated — see "The Action surface closes the identical

@@ -147,8 +147,9 @@ Before you hand it a token, here's what you're wiring in:
   your repo's own `REVIEW_RULES.md`, `DESIGN.md`, and any custom personas (`personas_path`) are
   optional and, when present, read base-pinned from your PR's base commit. It does not read or need
   your other secrets.
-- **What it could reach:** the reviewer's `Read`/`Grep`/`Glob` tools are not path-scoped — they can
-  open any file the runner process can read ([SECURITY.md → Execution
+- **What it could reach:** at the default setting, the reviewer's `Read`/`Grep`/`Glob` tools can open any
+  file in the checkout except its `.git` folder. With `execution: trusted` they can open anything
+  the runner process can, the job's GitHub token included ([SECURITY.md → Execution
   tiers](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#execution-tiers)).
   The list above is what a review *uses*; this line is the honest ceiling on what it *could* read.
 - **What it can post:** exactly one PR comment — the combined verdict. No commits, no branches, no
