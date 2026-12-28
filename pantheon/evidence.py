@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 
 NOT_OPENED_REASON = (
@@ -88,11 +89,17 @@ def _result_text(block: dict) -> str:
     return ""
 
 
+def _names_file(header: str, name: str) -> bool:
+    """True if a ``diff --git a/<old> b/<new>`` line is about this exact path, on either side."""
+    path = rf" (?:[a-z]/)?{re.escape(name)}"
+    return bool(re.search(rf"{path}$", header) or re.match(rf"diff --git{path} ", header))
+
+
 def _shows_patch(text: str, changed: list[str]) -> bool:
     for line in text.splitlines():
         if line.startswith("diff --git "):
             header = line if not line.endswith('"') else " " + _unquote(line[line.rfind(' "') + 1 :])
-            if any(header.endswith(("/" + name, " " + name)) for name in changed):
+            if any(_names_file(header, name) for name in changed):
                 return True
     return False
 

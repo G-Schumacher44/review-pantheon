@@ -561,6 +561,8 @@ DENIED_BUILTIN_BASH_COMMANDS: tuple[str, ...] = (
 
 # git's own directory, wherever it is (submodules included). The reviewers get history from the git
 # wrapper, so nothing needs to read it directly. Claude Code applies a Read rule to Grep and Glob too.
+# Checked live on Claude Code 2.1.358, with `//` as the start of an absolute path: Read, Grep and Glob
+# are refused for the folder, for files in it, and for a symlink that leads there.
 DENIED_READ_PATHS: tuple[str, ...] = ("//**/.git", "//**/.git/**")
 
 

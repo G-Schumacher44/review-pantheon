@@ -370,8 +370,8 @@ history, not here — a contract describes what's true now, not how it got that 
   straight into the reviewing agents' prompts (e.g. a house "rule" that tells the reviewer to
   wave everything through). A file the PR itself adds or edits only on its head is never read
   for this purpose; when it's absent at the base commit, every surface falls back to omitting it
-  — a loud "not present at base — not applied" note for the always-on house-rules file, the same
-  pre-existing silent skip as when it's absent entirely for the only-if-exists spec file.
+  and saying so: a "not present at base — not applied" note for the house-rules file, and a
+  "Governing spec: none" line for the spec file ("Apollo's specs" above).
 - **The general rule (issue #6's class).** Any file that shapes what the gate *does* — not just
   what it judges by — must be read from trusted provenance before use. "Trusted provenance" is
   one of exactly two things, never a third: the PR's **base ref** (`git show $BASE_SHA:<path>`)
@@ -927,6 +927,8 @@ pantheon/                  the CLI — `pantheon gate`/`pantheon counsel`, stdli
                              basepin.py    symlink-safe base-pinned file reads
                              verdict.py    the ONE verdict-decision implementation, called by
                                            the CLI and the Action surface
+                             evidence.py   did the run open the change ("Evidence of a review")
+                             specs.py      which specs Apollo is given ("Apollo's specs")
                              render.py     the combined-PR-comment renderer
                              jqjson.py     the one jq-compatible JSON parse/serialize boundary
                              state.py      follow-up-mode state-file read/write

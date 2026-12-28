@@ -49,6 +49,12 @@ OPENED = {
         [{"type": "text", "text": PATCH}],
         False,
     ),
+    "a moved file, by its old path": (
+        "Bash",
+        {"command": f"{WRAPPER} diff a...b"},
+        "diff --git a/README.md b/docs/intro.md\nrename from README.md\n",
+        False,
+    ),
     "a changed file": ("Read", {"file_path": "/repo/src/gate.py"}, "1\tb", False),
     "a changed file at a commit": ("Bash", {"command": f"{WRAPPER} show abc:src/gate.py"}, "b\n", False),
 }
@@ -59,6 +65,12 @@ NOT_OPENED = {
     "a denied diff": ("Bash", {"command": "git diff a...b"}, "Permission to use Bash has been denied.", True),
     "a failed read": ("Read", {"file_path": "/repo/src/gate.py"}, "File does not exist.", True),
     "a file outside the change": ("Read", {"file_path": "/repo/docs/README.md"}, "1\tx", False),
+    "a patch for a file with the same name elsewhere": (
+        "Bash",
+        {"command": f"{WRAPPER} log -p"},
+        "diff --git a/docs/README.md b/docs/README.md\n+x\n",
+        False,
+    ),
     "someone else's patch": ("Bash", {"command": f"{WRAPPER} log -p"}, PATCH.replace("gate", "other"), False),
 }
 
