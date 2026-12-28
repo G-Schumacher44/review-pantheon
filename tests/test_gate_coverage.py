@@ -4,6 +4,7 @@ installer writes. Each test drives the real script or function.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pantheon import render, state
+from pantheon import cli, render, state
 
 ROOT = Path(__file__).resolve().parent.parent
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
@@ -105,9 +106,13 @@ def test_moving_code_into_docs_is_not_docs_only(dest: str | None, expected: str,
 
 
 def test_the_cli_and_the_action_list_changed_files_the_same_way() -> None:
-    cli = (ROOT / "pantheon/cli.py").read_text(encoding="utf-8")
-    assert '["diff", "--no-renames", "--name-only", diff_range]' in cli
-    assert not re.search(r'\["diff", "--name-only"', cli)
+    for name in ("pantheon/cli.py", "pantheon/specs.py", "action.yml", "action/lib/decide.sh"):
+        listings = [
+            line
+            for line in (ROOT / name).read_text(encoding="utf-8").splitlines()
+            if "--name-only" in line and re.search(r"\bdiff\b", line) and not line.lstrip().startswith("#")
+        ]
+        assert listings and all("--no-renames" in line for line in listings), f"{name}: {listings}"
 
 
 # --- follow-up state --------------------------------------------------------------------------
@@ -132,6 +137,55 @@ def test_a_partial_panel_does_not_count_for_the_full_one(tmp_path: Path) -> None
 @pytest.mark.parametrize("entry", [{"reviewed_sha": "abc"}, {"reviewed_sha": "abc", "agents": "artemis apollo"}])
 def test_an_entry_that_does_not_list_its_agents_gets_a_full_review(entry: dict) -> None:
     assert state.reviewed_sha_for({"42": entry}, "42", ["artemis", "apollo"]) is None
+
+
+class _Launched(Exception):
+    pass
+
+
+def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Path, monkeypatch) -> None:
+    """The PR changes a.py and b.py, then puts a.py back. The follow-up shows only a.py, which the PR
+    as a whole no longer touches."""
+    origin, repo = tmp_path / "origin", tmp_path / "repo"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.py").write_text("one\n")
+    (origin / "b.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "base")
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+    _git(origin, "checkout", "-q", "-b", "change")
+    (origin / "a.py").write_text("two\n")
+    (origin / "b.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "change both")
+    seen = _git(origin, "rev-parse", "HEAD")
+    (origin / "a.py").write_text("one\n")
+    _git(origin, "commit", "-qam", "put a.py back")
+    head = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "update-ref", "refs/pull/42/head", head)
+    entry = {"reviewed_sha": seen, "agents": ["artemis", "apollo"]}
+    (repo / ".review-gate-state.json").write_text(json.dumps({"42": entry}))
+
+    pr = {"number": 42, "title": "t", "body": "", "headRefName": "change", "baseRefName": "main", "headRefOid": head}
+    real_run = cli._run
+
+    def run(argv, **kwargs):
+        if argv[0] == "gh":
+            return subprocess.CompletedProcess(argv, 0, json.dumps(pr), "")
+        return real_run(argv, **kwargs)
+
+    def launch(*args, **kwargs):
+        raise _Launched(next(a for a in [*args, *kwargs.values()] if isinstance(a, cli.GateContext)))
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(cli, "_run", run)
+    monkeypatch.setattr(cli, "_require_bin", lambda name: None)
+    monkeypatch.setattr(cli, "_run_agent", launch)
+    with pytest.raises(_Launched) as launched:
+        cli.run_gate(cli.build_parser().parse_args(["gate", "--pr", "42"]))
+    context = launched.value.args[0]
+    assert context.diff_range.startswith(seen)
+    assert context.changed_files == ["a.py"]
 
 
 # --- the posted comment ----------------------------------------------------------------------

@@ -140,9 +140,17 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
     action = (ROOT / "action.yml").read_text(encoding="utf-8")
 
     readonly = action.split("          readonly)\n")[1].split(";;")[0]
-    assert 'ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**),Bash($GIT_WRAPPER *)"' in readonly, (
-        "readonly must scope Bash to the wrapper prefix and Read/Grep/Glob to the checkout"
-    )
+    granted = "".join(re.findall(r'^\s*ALLOWED_TOOLS="(?:\$ALLOWED_TOOLS)?([^"]*)"', readonly, re.M))
+    # The prompt sends the reviewers to these two files, outside the checkout.
+    pinned = re.findall(r'^\s*(?:RULES|SPEC)_CONTENT_FILE="([^"]+)"', action, re.M)
+    assert len(pinned) == 2, pinned
+    assert granted.split(",") == [
+        "Read(./**)",
+        "Grep(./**)",
+        "Glob(./**)",
+        *(f"Read(/{path})" for path in pinned),
+        "Bash($GIT_WRAPPER *)",
+    ], "readonly must scope Bash to the wrapper, and file tools to the checkout and the pinned files"
     assert re.search(r"trusted\)\s*\n\s*ALLOWED_TOOLS='Read,Grep,Glob,Bash'", action), "trusted must grant full Bash"
     # The deny list must be sourced from the single Python function, not duplicated in YAML.
     assert "disallowed-tools readonly" in action, (

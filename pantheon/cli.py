@@ -425,6 +425,12 @@ def _git(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess
     return _run(["git", *args], cwd=cwd)
 
 
+def _changed_files(diff_range: str, repo_root: str) -> list[str]:
+    """Every path a range touches, with both sides of a move (--no-renames)."""
+    changed = _git(["diff", "--no-renames", "--name-only", diff_range], cwd=repo_root).stdout
+    return [f for f in changed.splitlines() if f]
+
+
 def _require_bin(name: str) -> None:
     for directory in _TRUSTED_BIN_DIRS:
         candidate = os.path.join(directory, name)
@@ -1347,10 +1353,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # here instead of a genuine, deliberate no-deny-list signal).
     disallowed_tools = execution.disallowed_tools_for(execution_tier)
 
-    # Docs-only detection. --no-renames lists both sides of a move, so docs-only means every path
-    # involved is docs.
-    changed = _git(["diff", "--no-renames", "--name-only", diff_range], cwd=repo_root).stdout
-    changed_files = [f for f in changed.splitlines() if f]
+    # Docs-only detection, over the whole PR: every path involved has to be docs.
+    changed_files = _changed_files(diff_range, repo_root)
     docs_only = False if not changed_files else all(f.endswith(".md") or f.startswith("docs/") for f in changed_files)
 
     # Follow-up mode. Uses load_state_or_raise(), not load_state() — a Codex review finding on
@@ -1387,6 +1391,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
                 f"prior PR comment first, then focus on {seen_sha}..{head_sha} rather than "
                 "re-auditing the whole PR."
             )
+            # The evidence check goes by the range the agents are given, not the whole PR.
+            changed_files = _changed_files(diff_range, repo_root)
         else:
             followup_note = (
                 f"Follow-up review: a prior pass at {seen_sha} exists but it is not an ancestor "

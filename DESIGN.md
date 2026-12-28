@@ -499,7 +499,7 @@ history, not here — a contract describes what's true now, not how it got that 
   CLI's `--execution` flag, or `action.yml`'s `execution` input) restricts Bash to exactly one
   Claude Code permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
   wrapper. Read/Grep/Glob never reach a `.git` folder, and on the
-  Action they stay inside the checkout. `trusted`
+  Action they stay inside the checkout, apart from the pinned house-rules and spec files. `trusted`
   restores full Bash, the pre-existing v1 behavior. Reviewing a fork PR's diff means reviewing
   100%-attacker-controlled content; an agent that prompt injection can steer into running an
   arbitrary shell command is a code-execution primitive, not a review gate, so `readonly` is the

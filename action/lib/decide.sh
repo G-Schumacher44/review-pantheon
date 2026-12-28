@@ -16,7 +16,7 @@ CHANGED="$RUNNER_TEMP/$AGENT-changed.txt"
 
 # A failure here must not stop the step: verdict.py reads the missing list as "can't confirm the
 # review" and says so in the comment.
-git diff --name-only "${BASE_SHA:-}...${HEAD_SHA:-}" > "$CHANGED" || rm -f "$CHANGED"
+git diff --no-renames --name-only "${BASE_SHA:-}...${HEAD_SHA:-}" > "$CHANGED" || rm -f "$CHANGED"
 
 PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" \
   "$AGENT" "$RUNNER_TEMP/$AGENT-raw.txt" "${EXECUTION_FILE:-}" "$CHANGED"

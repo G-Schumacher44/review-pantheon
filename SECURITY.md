@@ -71,7 +71,8 @@ don't control.
 ### What the reviewers can read under `readonly`
 
 - **Published action:** `Read`, `Grep` and `Glob` work inside the checkout only, except any `.git`
-  folder.
+  folder. `Read` can also open the base-branch copies of the house rules and the governing spec, which the
+  action keeps in the runner's temp folder.
 - **CLI:** the three tools can read any path your user can read, except `.git` folders. The provider
   runs from a neutral scratch directory and the prompt hands the agent the checkout's absolute path.
 - **Both:** file attachments in prompts are switched off, so text in a PR is only ever text.

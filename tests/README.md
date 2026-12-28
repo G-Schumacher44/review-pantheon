@@ -47,7 +47,7 @@ directly (argv/PATH/environment construction, temp-file placement, `gate.conf` p
 console-script resolution, and similar). **No 1:1 duplication of the black-box exams** — a pytest
 file that would just re-run scenarios a `tests/test-*-python.sh` suite already covers as a black box
 doesn't get written; each file's own docstring states what black-box coverage it complements, not
-repeats (13 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
+repeats (17 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
 
 | Script | Covers |
 |---|---|

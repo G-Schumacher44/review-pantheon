@@ -519,8 +519,11 @@ runs:
         # a test that never inspected these values at all).
         case "$EXECUTION" in
           readonly)
-            # Reads stay inside the checkout. The deny list below also keeps them out of `.git`.
-            ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**),Bash($GIT_WRAPPER *)"
+            # Reads stay inside the checkout, plus the two pinned files the prompt points at (written
+            # below). The deny list also keeps them out of `.git`. `//` starts an absolute path.
+            ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**)"
+            ALLOWED_TOOLS="$ALLOWED_TOOLS,Read(/$RUNNER_TEMP/pantheon-rules-content.txt),Read(/$RUNNER_TEMP/pantheon-spec-content.txt)"
+            ALLOWED_TOOLS="$ALLOWED_TOOLS,Bash($GIT_WRAPPER *)"
             DENIED_TOOLS="$(python3 "$ACTION_PATH/pantheon/execution.py" disallowed-tools readonly)"
             ;;
           trusted)
