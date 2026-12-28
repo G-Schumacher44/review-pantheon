@@ -134,7 +134,7 @@ Whole install: [examples/review-counsel.yml](https://github.com/G-Schumacher44/r
 Before you hand it a token, here's what you're wiring in:
 
 - **What it sends to the reviewer:** your PR's diff (`git diff <base>...<head>`), its title and,
-  for Apollo, its description; plus two kinds of
+  for Apollo, its description and the paths of the repo's specs; plus two kinds of
   review input — the bundled personas and verdict decider ship *inside the action itself*
   (`github.action_path`), so their revision is fixed by the ref your workflow calls — `@v1` in the
   Quick start is a moving major tag; call a release tag or full commit SHA instead to freeze them;

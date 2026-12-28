@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-from pantheon import __version__, basepin, evidence, execution, jqjson, providers, render, state, verdict
+from pantheon import __version__, basepin, evidence, execution, jqjson, providers, render, specs, state, verdict
 
 __all__ = ["main"]
 
@@ -838,6 +838,13 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
         lines.append(f"  ----- BEGIN PINNED FILE CONTENT (id: {spec_fence_id}) -----")
         lines.append((spec_content or "").rstrip("\n"))
         lines.append(f"  ----- END PINNED FILE CONTENT (id: {spec_fence_id}) -----")
+    if agent == "apollo":
+        head = ctx.diff_range.rpartition("..")[2].lstrip(".")
+        spec_block = specs.block(
+            ctx.base_sha, head, f"{ctx.pr_title}\n{ctx.pr_body}", ctx.repo_root, ctx.spec_file, spec_present
+        )
+        if spec_block:
+            lines.append(spec_block.rstrip("\n"))
 
     if ctx.followup_note:
         lines.append(f"- {ctx.followup_note}")

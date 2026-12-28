@@ -74,7 +74,7 @@ install `gate.conf` for you — copy [`gate.conf.example`](../gate.conf.example)
 | `model` | *(empty)* | Lane-specific model id; empty means "let the lane pick its own default." |
 | `base_branch` | `main` | Merge base for the review diff — overridden by the PR's own `baseRefName` when `gh pr view` reports one. |
 | `rules_file` | `REVIEW_RULES.md` | Path (relative to target repo root) to the house-rules file. See [REVIEW_RULES.example.md](../REVIEW_RULES.example.md). |
-| `spec_file` | `DESIGN.md` | Governing spec doc — Apollo-only context, only-if-present. Set `spec_file=` (empty) to disable. |
+| `spec_file` | `DESIGN.md` | Governing spec doc, read from the base commit — Apollo-only context. He is told when it's missing. He also gets the repo's other specs, with the ones the PR names or edits marked; a `Spec: <path>` line in the description names one outright. Set `spec_file=` (empty) to disable the governing one. |
 | `agents` | `artemis apollo` | Space-separated panel for the standard gate. |
 | `execution` | `readonly` | `readonly` or `trusted` — see below. |
 

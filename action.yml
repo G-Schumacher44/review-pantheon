@@ -164,11 +164,11 @@ inputs:
     default: "REVIEW_RULES.md"
   spec_file:
     description: >-
-      Governing design/spec doc, relative to the checked-out target repo. Only used if it's
-      actually present there (same only-if-exists semantics as rules_file). When present, only
-      Apollo's prompt gets a pointer to it plus an instruction to check the delivered change
-      against it — every other agent's prompt is unaffected. A repo with no spec file gets
-      today's behavior unchanged.
+      Governing design/spec doc, relative to the checked-out target repo, read from the PR's base
+      commit. Only Apollo's prompt gets it, with an instruction to check the delivered change
+      against it. When it isn't there, Apollo is told so and says so in his summary. He also gets
+      the paths of the repo's other specs, marked by whether the PR names or edits them
+      (DESIGN.md, "Apollo's specs").
     required: false
     default: "DESIGN.md"
   model:

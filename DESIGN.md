@@ -207,6 +207,30 @@ unread. `pantheon.evidence` asks the run's own record instead.
 - **Honest limit.** It is a floor. Opening one changed file out of ten passes, and it says nothing
   about how well the agent read what it opened.
 
+### Apollo's specs
+
+Apollo judges a delivery against a spec, and `pantheon.specs` gives both surfaces the same rule for
+which one:
+
+- **Governing.** `spec_file` (default `DESIGN.md`), read from the base commit. One standard for
+  every PR.
+- **Agreed.** A spec already on the base commit that the PR names in its title or description, or
+  edits. A Markdown file counts as a spec by its name (`slice-08-trust.md`, `SPEC.md`,
+  `ux-spec.md`), by its folder (`specs/`, `rfcs/`, `adr/`), or because a `Spec: <path>` line in
+  the description names it. It adds to the governing spec and never replaces it, since the PR author
+  picks what to name.
+- **Proposed.** A spec the PR itself adds or edits. It is the author's claim about what they meant
+  to build: Apollo checks the change delivers it, and it excuses nothing. When a PR edits an agreed
+  spec, Apollo gets both versions, and the base one is the standard.
+- **Other.** The base commit's remaining specs, newest first, up to 15. Apollo opens those that fit
+  the change, and one that covers it counts as agreed. This is why a PR can't get past an agreed
+  spec by not mentioning it, or by adding a new one that says the old one is retired.
+- **None.** The prompt says there was no spec, and Apollo opens his summary with that. It isn't a
+  finding and doesn't lower the verdict.
+
+The prompt carries paths and commits for all but the governing spec, never their text, fenced as
+untrusted data.
+
 ## Provider lanes
 
 `pantheon.providers` — one function per provider, each building the argv/env for that lane's
@@ -320,7 +344,7 @@ provider=claude          # lane in pantheon.providers
 model=                   # lane-specific model id; empty = lane default
 base_branch=main         # merge base for the review diff
 rules_file=REVIEW_RULES.md
-spec_file=DESIGN.md      # governing spec, Apollo-only context; only-if-exists; empty disables
+spec_file=DESIGN.md      # governing spec, Apollo-only context; he's told when it's missing; empty disables
 agents=artemis apollo    # panel for the standard gate
 execution=readonly       # readonly (default) or trusted — see "Security posture"
 ```

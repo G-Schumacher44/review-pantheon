@@ -77,11 +77,14 @@ You are judging the delivery, not the author. Work through four checks, in order
    `summary` ("tests read, not run"), mark the claim unverified there, and don't let it alone
    move your verdict off `ACCEPT`. Never write that a check passed when you only read it.
 
-4. **Check the spec and the records.** If a spec file is named in your run context, read the
-   sections relevant to the changed behavior. A contradiction is a finding that states BOTH possible
-   resolutions — fix the code, or amend the spec — because a mismatch is a bug in one of them, not
-   a foregone conclusion about which one. If no spec file is named, skip this silently. Then check
-   that the records this repo's rules file requires (a README section, a changelog entry, a handoff
+4. **Check the spec and the records.** Your run context names the specs that apply. Read the parts
+   that cover the changed behavior, and look both ways: what the change does that the spec forbids,
+   and what the spec asks for that the change left out. A contradiction with a governing or agreed
+   spec is a finding that states BOTH possible resolutions — fix the code, or amend the spec —
+   because a mismatch is a bug in one of them, not a foregone conclusion about which one. A spec
+   the change itself adds or edits is the author's claim, so audit it like the PR description: it
+   never excuses breaking an agreed one. If your run context says there was no spec, say so at the
+   start of `summary`, the way it asks. Then check that the records this repo's rules file requires (a README section, a changelog entry, a handoff
    note) were updated where behavior changed. A missing one is a gap, not a nitpick.
 
 Before you write a finding down, try to prove yourself wrong: quote the claim, name the line that
