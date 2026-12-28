@@ -341,7 +341,7 @@ CLI-surface users copy `gate.conf.example` themselves (see [docs/CLI.md](docs/CL
 
 ```
 provider=claude          # lane in pantheon.providers
-model=                   # lane-specific model id; empty = lane default
+model=                   # empty = opus on the claude lane, the tool's own default elsewhere
 base_branch=main         # merge base for the review diff
 rules_file=REVIEW_RULES.md
 spec_file=DESIGN.md      # governing spec, Apollo-only context; he's told when it's missing; empty disables

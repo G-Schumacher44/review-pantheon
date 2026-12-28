@@ -62,7 +62,13 @@ jobs:
       - uses: G-Schumacher44/review-pantheon@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          model: opus
+          spec_file: DESIGN.md
 ```
+
+`model` and `spec_file` are the two settings worth a look, shown here with their defaults. `opus`
+reviews best; `sonnet` costs less and misses more. `spec_file` is the doc Apollo holds every PR to:
+point it at yours if it isn't called `DESIGN.md`. If the file isn't there, he says so.
 
 **2. Add the token secret** — mint one with `claude setup-token`, then add it as the
 `CLAUDE_CODE_OAUTH_TOKEN` repo Actions secret.

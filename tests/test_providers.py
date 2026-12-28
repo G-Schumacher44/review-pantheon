@@ -242,12 +242,25 @@ def test_claude_env_still_forwards_a_legitimate_claude_config_dir(monkeypatch, p
     assert env["CLAUDE_CONFIG_DIR"] == str(legitimate_config_dir)
 
 
-def test_claude_omits_model_flag_when_empty(monkeypatch, prompt_file) -> None:
+def test_claude_names_opus_when_no_model_is_set(monkeypatch, prompt_file) -> None:
+    """Claude Code's own default depends on the sign-in, so a review must never leave it to that."""
     monkeypatch.setattr(providers, "_resolve_cli", _fake_resolve_present("claude"))
     captured = _install_fake_popen(monkeypatch)
 
     providers.provider_run("claude", "", prompt_file, "")
+    argv = captured["argv"]
+    assert argv.count("--model") == 1
+    assert argv[argv.index("--model") + 1] == providers.DEFAULT_CLAUDE_MODEL == "opus"
+
+
+@pytest.mark.parametrize("lane", ["codex", "gemini", "cursor"])
+def test_other_lanes_keep_their_own_default_model(monkeypatch, prompt_file, lane) -> None:
+    monkeypatch.setattr(providers, "_resolve_cli", _fake_resolve_present("cursor-agent" if lane == "cursor" else lane))
+    captured = _install_fake_popen(monkeypatch)
+
+    providers.provider_run(lane, "", prompt_file, "")
     assert "--model" not in captured["argv"]
+    assert "opus" not in captured["argv"]
 
 
 def test_explicit_allowed_tools_does_not_get_an_inferred_deny_list(monkeypatch, prompt_file) -> None:

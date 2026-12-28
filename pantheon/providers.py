@@ -380,6 +380,14 @@ def _extract_structured_output(envelope_text: str) -> str:
     return jqjson.dumps(structured, ensure_ascii=False)
 
 
+# The claude lane's model when none is configured, on the CLI and in the Action (action.yml derives it
+# from here, the way it derives the schema). Left to itself, Claude Code picks by sign-in: a
+# `claude setup-token` token, the usual one in CI, gets Sonnet, and an API key gets Opus. Naming one
+# keeps a review from being weaker because of how it signed in. An alias, not a version: each Claude
+# Code release maps it to the Opus it supports. `default` hands the choice back to Claude Code.
+DEFAULT_CLAUDE_MODEL = "opus"
+
+
 def default_allowed_tools(repo_root: str | None = None) -> str:
     """The readonly-tier fallback ``--allowedTools`` value (see this module's own docstring for
     why this exists) — resolves :data:`_WRAPPER_SCRIPT_NAME`'s absolute path via
@@ -1001,8 +1009,7 @@ def _claude(
     if deny_tools:
         argv += ["--disallowedTools", deny_tools]
     argv += ["--permission-mode", "dontAsk"]
-    if model:
-        argv += ["--model", model]
+    argv += ["--model", model or DEFAULT_CLAUDE_MODEL]
     # --verbose makes `--output-format json` print every message of the run instead of only the
     # last one: the record pantheon.evidence reads to confirm the agent opened the change.
     argv += ["--output-format", "json", "--verbose", "--json-schema", VERDICT_JSON_SCHEMA]

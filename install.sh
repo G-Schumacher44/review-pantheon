@@ -256,6 +256,9 @@ jobs:
           # customizations carried over from a pre-collapse install) apply on the next PR.
           # Delete this line to use review-pantheon's bundled personas instead.
           personas_path: .github/review-agents
+          # The two settings most repos touch. Both lines show the defaults.
+          model: opus # opus reviews best; sonnet costs less and misses more
+          spec_file: DESIGN.md # the doc Apollo holds every PR to, read from the base branch
           # execution: trusted   # DANGER: grants every agent full Bash instead of the default
           #                      # read-only git allowlist (diff/show/log/status). Own-repo/
           #                      # trusted-author use only — never for reviewing a fork PR you

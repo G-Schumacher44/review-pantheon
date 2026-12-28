@@ -173,8 +173,9 @@ inputs:
     default: "DESIGN.md"
   model:
     description: >-
-      Optional Claude model id, passed through to every agent invocation as claude_args'
-      `--model`. Leave unset for anthropics/claude-code-action's own default.
+      Claude model for every agent, as an alias (opus, sonnet) or a full model id. Defaults to
+      opus. Set `sonnet` for cheaper, lighter reviews, or `default` to let Claude Code choose by
+      sign-in, which means Sonnet for a `claude setup-token` token.
     required: false
     default: ""
   post_comment:
@@ -659,6 +660,12 @@ runs:
           exit 1
         fi
 
+        # No model set (or a `vars.*` that resolved to nothing) means the CLI's own default, from the
+        # same constant and with the same pinned cwd as the schema above.
+        if [ -z "$MODEL" ]; then
+          MODEL="$(cd "$ACTION_PATH" && PYTHONPATH="$ACTION_PATH" python3 -c 'from pantheon.providers import DEFAULT_CLAUDE_MODEL; print(DEFAULT_CLAUDE_MODEL)')"
+        fi
+
         # JSON_SCHEMA above contains only double quotes, never a single quote, so wrapping it
         # in single quotes here (for the CLI arg) needs no further escaping. ALLOWED_TOOLS
         # (computed above from the execution tier) never contains a double quote either.
@@ -687,10 +694,8 @@ runs:
           CLAUDE_ARGS="$CLAUDE_ARGS
         --disallowedTools \"$DENIED_TOOLS\""
         fi
-        if [ -n "$MODEL" ]; then
-          CLAUDE_ARGS="$CLAUDE_ARGS
+        CLAUDE_ARGS="$CLAUDE_ARGS
         --model $MODEL"
-        fi
 
         delim="pantheon_$(openssl rand -hex 16)"
         {
