@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# action/lib/decide.sh — one agent's "Decide verdict" step, shared by all five in action.yml.
+#
+#   decide.sh <agent>
+#
+# Lists the files under review, then hands pantheon/verdict.py the agent's verdict together with
+# the run's own record (claude-code-action's `execution_file`), so an approval from an agent that
+# never opened the change is UNVERIFIED (pantheon/evidence.py).
+#
+# Env: ACTION_PATH, RUNNER_TEMP, BASE_SHA, HEAD_SHA, EXECUTION_FILE (empty if the run left none).
+# verdict.py is run by its own absolute path, never `-m` — see action.yml's header.
+set -euo pipefail
+
+AGENT="$1"
+CHANGED="$RUNNER_TEMP/$AGENT-changed.txt"
+
+# A failure here must not stop the step: verdict.py reads the missing list as "can't confirm the
+# review" and says so in the comment.
+git diff --name-only "${BASE_SHA:-}...${HEAD_SHA:-}" > "$CHANGED" || rm -f "$CHANGED"
+
+PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" \
+  "$AGENT" "$RUNNER_TEMP/$AGENT-raw.txt" "${EXECUTION_FILE:-}" "$CHANGED"

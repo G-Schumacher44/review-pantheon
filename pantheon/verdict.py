@@ -21,7 +21,11 @@ directly. Both implementations documented the same decision order; this module k
      "Validation surface" section and ``pantheon.render``'s sanitize-at-render chokepoint for why.
   4. Vocabulary lookup: agent-field mismatch or an out-of-vocabulary verdict word -> unverified
      (but the parsed object is kept, since it can still be checked for a blocker below).
-  5. Blocker invariant, checked LAST and only able to make the result worse: if
+  5. Evidence check, when the caller has a record of the run: an approval (green or yellow) from
+     an agent that never opened the change is UNVERIFIED. What the verdict says about itself plays
+     no part, so a clean pass with no findings and a blank summary still stands. See
+     ``pantheon.evidence``.
+  6. Blocker invariant, checked LAST and only able to make the result worse: if
      ``has_blocker is True`` OR any finding has ``severity == "blocker"``, and the color so far
      isn't already red, force color=red and invariant_fired=True — even when the stated
      ``verdict`` word itself was invalid. An object that failed step 3 never reaches this step.
@@ -48,7 +52,7 @@ import os
 import secrets
 import sys
 
-from pantheon import jqjson
+from pantheon import evidence, jqjson
 
 # Per-agent verdict vocabulary -> gate color. Mirrors the retired bash CLI's verdict.sh's
 # agent_color() case statement AND action/decide_verdict.py's VOCAB dict exactly — same agents,
@@ -201,17 +205,18 @@ def type_strict_ok(verdict_obj: dict) -> bool:
     return True
 
 
-def decide(expected_agent: str, raw: str) -> dict:
+def decide(expected_agent: str, raw: str, record: evidence.RunRecord | None = None) -> dict:
     """Full decision pipeline: extract -> parse -> required keys -> type-strict validation ->
-    vocabulary lookup -> blocker invariant. Same decision order as the retired bash CLI's
-    verdict.sh's decide_verdict() and action/decide_verdict.py's decide() — see this module's
-    docstring for
-    the full rule. Always returns a decision dict; never raises on malformed input (malformed
-    input is exactly what this function exists to classify, not something that should abort the
-    caller). The JSON-boundary rule: any ``pantheon.jqjson.JqParseError`` — a syntax error, an
-    input real jq itself would refuse (a lone surrogate), a pathologically long integer, or
-    anything else that boundary's catch-all posture converts to that one exception type — is
-    treated identically to "candidate did not parse," landing on UNVERIFIED. Never a crash."""
+    vocabulary lookup -> evidence check -> blocker invariant. ``record`` is ``None`` for a lane
+    that keeps no record of the run, which skips the evidence check. Otherwise the same decision
+    order as the retired bash CLI's verdict.sh's decide_verdict() and action/decide_verdict.py's
+    decide() — see this module's docstring for the full rule. Always returns a decision dict; never
+    raises on malformed input (malformed input is exactly what this function exists to classify, not
+    something that should abort the caller). The JSON-boundary rule: any
+    ``pantheon.jqjson.JqParseError`` — a syntax error, an input real jq itself would refuse (a lone
+    surrogate), a pathologically long integer, or anything else that boundary's catch-all posture
+    converts to that one exception type — is treated identically to "candidate did not parse,"
+    landing on UNVERIFIED. Never a crash."""
     candidate = extract_last_json(raw)
     if not candidate:
         reason = "no trailing JSON object found in agent output"
@@ -283,6 +288,11 @@ def decide(expected_agent: str, raw: str) -> dict:
         color = VOCAB.get(agent_field, {}).get(verdict, "unverified")
         if color == "unverified":
             reason = f"verdict '{verdict}' from agent field '{agent_field}' is outside the allowed vocabulary"
+        elif color in ("green", "yellow") and record is not None:
+            missing = evidence.missing_evidence(record)
+            if missing:
+                color = "unverified"
+                reason = top = missing
 
     invariant_fired = False
     if blocker_present(verdict_obj) and color != "red":
@@ -358,6 +368,14 @@ def emit_github_output(decision: dict) -> None:
         out.write(f"reason<<{delim}\n{reason}\n{delim}\n")
 
 
+def _read_or_none(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     """``python3 -m pantheon.verdict <expected-agent> <raw-output-file>`` — the black-box CLI
     shim the migration-exam harness needs to drive this module as a subprocess, the same way
@@ -368,11 +386,22 @@ def main(argv: list[str] | None = None) -> int:
     against the other.
     """
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2:
-        print("usage: python3 -m pantheon.verdict <expected-agent> <raw-output-file>", file=sys.stderr)
+    if len(argv) not in (2, 4):
+        print(
+            "usage: python3 -m pantheon.verdict <expected-agent> <raw-output-file> "
+            "[<run-record-file> <changed-files-file>]",
+            file=sys.stderr,
+        )
         return 2
 
-    expected_agent, raw_file = argv
+    expected_agent, raw_file = argv[:2]
+    record = None
+    if len(argv) == 4:
+        transcript, changed = _read_or_none(argv[2]), _read_or_none(argv[3])
+        record = evidence.RunRecord(
+            transcript=transcript or "",
+            changed_files=None if changed is None else [f for f in changed.splitlines() if f],
+        )
     try:
         with open(raw_file, errors="replace") as fh:
             raw = fh.read()
@@ -387,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
             "verdict_json": {},
         }
     else:
-        decision = decide(expected_agent, raw)
+        decision = decide(expected_agent, raw, record)
 
     # ensure_ascii=True (jqjson's non-default) preserves action/decide_verdict.py's own existing
     # stdout behavior byte-for-byte — that file's bare, unadorned dump-and-print call never

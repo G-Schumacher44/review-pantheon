@@ -358,6 +358,8 @@ Or set `provider=codex` in `gate.conf` to make it the default for that repo. Onl
 integration-tested; `codex`, `gemini`, `cursor` are best-effort — each asserts its own CLI is on
 `PATH` and is unverified against your installed version, and (per [Execution
 tiers](#execution-tiers-readonly-vs-trusted) above) carries no readonly-tier tool restriction at
-all. `--provider` overrides `gate.conf` for a single run only.
+all. Only `claude` leaves a record of what the agent opened, so only there does the gate reject an
+approval from an agent that never looked at the change; on the other three it notes that the check
+was skipped. `--provider` overrides `gate.conf` for a single run only.
 
 </details>

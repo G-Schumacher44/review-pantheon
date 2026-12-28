@@ -800,7 +800,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" artemis "$RUNNER_TEMP/artemis-raw.txt"
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-artemis.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" artemis
 
     # -------------------------------------------------------------------------------------
     # apollo — the docs-only exception: skips loudly instead of running (DESIGN.md)
@@ -870,7 +873,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" apollo "$RUNNER_TEMP/apollo-raw.txt"
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-apollo.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" apollo
 
     # -------------------------------------------------------------------------------------
     # socrates / diogenes / plato — counsel agents. Not part of the default `agents` panel for
@@ -958,7 +964,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" socrates "$RUNNER_TEMP/socrates-raw.txt"
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-socrates.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" socrates
 
     - name: Build prompt (diogenes)
       id: build-prompt-diogenes
@@ -1027,7 +1036,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" diogenes "$RUNNER_TEMP/diogenes-raw.txt"
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-diogenes.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" diogenes
 
     - name: Build prompt (plato)
       id: build-prompt-plato
@@ -1096,7 +1108,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" plato "$RUNNER_TEMP/plato-raw.txt"
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-plato.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" plato
 
     # -------------------------------------------------------------------------------------
     # Combine + enforce — runs regardless of which/whether prior steps failed, because every

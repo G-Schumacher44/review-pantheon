@@ -1,0 +1,143 @@
+"""pantheon.evidence — did a review actually happen?
+
+A clean pass (``SHIP`` with no findings, even with a blank summary) is a valid verdict, and it
+looks exactly like an approval from an agent that never opened the change. The verdict object
+can't tell them apart, and anything an agent says about its own work is only another claim. The
+run's own record can: Claude Code lists every tool call it made and what came back.
+
+This module reads that record and answers one question: was any part of the change under review
+opened? Either of these counts, and only when the call succeeded:
+
+  - a Bash result holding a patch (a ``diff --git`` line) for a changed file, or a
+    ``show <ref>:<changed file>``;
+  - a ``Read`` of a changed file.
+
+``git diff --stat``, ``git log``, a denied command and a file outside the change don't count. It
+is a floor, not a measure of depth: opening one file of ten passes.
+
+The record is the JSON array of Claude Code messages that ``claude -p --output-format json
+--verbose`` prints and that claude-code-action saves as its ``execution_file``. The other
+provider lanes have no such record, so nothing here applies to them (docs/CLI.md).
+
+Uses the stdlib ``json`` module, not ``pantheon.jqjson``, on purpose: that boundary exists to
+match jq on verdict text, and rejects a lone surrogate. Claude Code cuts long tool output at a
+character count, which can split an emoji into exactly that, and a real review must not be thrown
+out for it. Nothing parsed here is displayed or written anywhere.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+
+NOT_OPENED_REASON = (
+    "approved without opening the change: the run's own record shows no diff and no changed file "
+    "being read, so no review happened"
+)
+NO_RECORD_REASON = (
+    "approved, but the run left no readable record of what the agent opened, so the review can't be confirmed"
+)
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """What a lane knows about one agent run. ``transcript`` is the raw text of the record, or
+    ``""`` if the lane should have one and doesn't. ``changed_files`` is ``git diff --name-only``'s
+    own lines, or ``None`` if git couldn't say."""
+
+    transcript: str
+    changed_files: list[str] | None
+    repo_root: str = field(default_factory=os.getcwd)
+
+
+def load_messages(text: str) -> list[dict] | None:
+    """The message array, or ``None`` if ``text`` isn't one."""
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return [m for m in parsed if isinstance(m, dict)]
+
+
+def _unquote(path: str) -> str:
+    """Undoes git's C-style quoting (``"caf\\303\\251.md"``), used for names with unusual bytes."""
+    if not (len(path) >= 2 and path[0] == path[-1] == '"'):
+        return path
+    try:
+        raw = path[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        return raw.encode("latin-1").decode("utf-8", "replace")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return path[1:-1]
+
+
+def _content_blocks(message: dict) -> list[dict]:
+    inner = message.get("message")
+    content = inner.get("content") if isinstance(inner, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _result_text(block: dict) -> str:
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    return ""
+
+
+def _shows_patch(text: str, changed: list[str]) -> bool:
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            header = line if not line.endswith('"') else " " + _unquote(line[line.rfind(' "') + 1 :])
+            if any(header.endswith(("/" + name, " " + name)) for name in changed):
+                return True
+    return False
+
+
+def opened_the_change(messages: list[dict], changed_files: list[str], repo_root: str) -> bool:
+    """True if a successful tool call returned any part of the change."""
+    changed = [_unquote(name) for name in changed_files]
+    changed_paths = {os.path.realpath(os.path.join(repo_root, name)) for name in changed}
+    calls = {
+        b.get("id"): b
+        for m in messages
+        if m.get("type") == "assistant"
+        for b in _content_blocks(m)
+        if b.get("type") == "tool_use"
+    }
+    for message in messages:
+        if message.get("type") != "user":
+            continue
+        for block in _content_blocks(message):
+            if block.get("type") != "tool_result" or block.get("is_error"):
+                continue
+            call = calls.get(block.get("tool_use_id"), {})
+            args = call.get("input")
+            if not isinstance(args, dict):
+                continue
+            if call.get("name") == "Read":
+                path = args.get("file_path")
+                if isinstance(path, str) and os.path.realpath(os.path.join(repo_root, path)) in changed_paths:
+                    return True
+            elif call.get("name") == "Bash":
+                command = str(args.get("command", ""))
+                text = _result_text(block)
+                if _shows_patch(text, changed):
+                    return True
+                if text.strip() and " show " in command and any(":" + name in command for name in changed):
+                    return True
+    return False
+
+
+def missing_evidence(record: RunRecord) -> str:
+    """Why this run's approval can't stand, or ``""`` if it can. A change with no files in it has
+    nothing to open, so it passes."""
+    if record.changed_files == []:
+        return ""
+    messages = load_messages(record.transcript)
+    if messages is None or record.changed_files is None:
+        return NO_RECORD_REASON
+    return "" if opened_the_change(messages, record.changed_files, record.repo_root) else NOT_OPENED_REASON

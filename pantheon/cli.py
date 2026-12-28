@@ -50,11 +50,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-from pantheon import __version__, basepin, execution, jqjson, providers, render, state, verdict
+from pantheon import __version__, basepin, evidence, execution, jqjson, providers, render, state, verdict
 
 __all__ = ["main"]
 
@@ -662,6 +662,9 @@ class GateContext:
     branch_mode: bool = False
     branch_name: str = ""
     followup_note: str = ""
+    # `git diff --name-only`'s own lines, for pantheon.evidence's check that the agent opened some
+    # of it.
+    changed_files: list[str] = field(default_factory=list)
 
 
 def _base_pinned_text(ctx: GateContext, path: str) -> tuple[str | None, bool]:
@@ -841,7 +844,9 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
     lines.append("")
     lines.append("## Output contract")
     lines.append("End your response with exactly one JSON verdict object, per your persona instructions")
-    lines.append("above, and nothing after it. No prose after the JSON.")
+    lines.append("above, and nothing after it. No prose after the JSON. A clean pass with no findings is a")
+    lines.append("valid verdict, but an approval from an agent that never opened the diff or a changed")
+    lines.append("file is recorded as UNVERIFIED wherever the gate has a record of the run.")
 
     prompt_path = os.path.join(workdir, f"{agent}.prompt.md")
     with open(prompt_path, "w", encoding="utf-8") as fh:
@@ -917,6 +922,9 @@ def _run_agent(
     # content) and where neutral-cwd stays the enforced default.
     provider_cwd = ctx.repo_root if ctx.execution_tier == "trusted" else neutral_cwd
 
+    # Only the claude lane can hand back a record of what the agent opened (pantheon.evidence).
+    transcript_file = os.path.join(workdir, f"{agent}-run.json") if provider == "claude" else None
+
     try:
         # provider_cwd, NOT unconditionally ctx.repo_root NOR unconditionally the neutral scratch
         # dir, is the launched provider's own cwd — see this function's own comment above for the
@@ -940,6 +948,7 @@ def _run_agent(
             repo_root=ctx.repo_root,
             neutral_cwd=provider_cwd,
             disallowed_tools=disallowed_tools,
+            transcript_file=transcript_file,
         )
     except providers.ProviderError as e:
         _note(f"provider lane '{provider}' failed for {agent} ({e}) — UNVERIFIED")
@@ -950,7 +959,16 @@ def _run_agent(
             findings_json={},
         )
 
-    decision = verdict.decide(agent, raw_output)
+    record = None
+    if transcript_file is None:
+        _note(f"{agent}: the '{provider}' lane keeps no record of what it opened — that check is skipped")
+    else:
+        try:
+            transcript = Path(transcript_file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            transcript = ""
+        record = evidence.RunRecord(transcript, ctx.changed_files, ctx.repo_root)
+    decision = verdict.decide(agent, raw_output, record)
     if decision["invariant_fired"]:
         _note(f"{agent}: blocker invariant fired — {decision['reason']}")
     elif decision["color"] == "unverified":
@@ -1352,6 +1370,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
             repo_root=repo_root,
             pr_number=pr_number,
             pr_title=pr_title,
+            changed_files=changed_files,
             branch_mode=branch_mode,
             branch_name=branch_name,
             diff_range=diff_range,

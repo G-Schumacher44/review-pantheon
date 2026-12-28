@@ -191,5 +191,5 @@ awk '
   fi
   echo
   echo "## Output contract"
-  echo "End your response with exactly one JSON verdict object, per your persona instructions above, and nothing after it. No prose after the JSON. This run additionally constrains your final answer with a JSON schema (--json-schema) matching that same shape — match it."
+  echo "End your response with exactly one JSON verdict object, per your persona instructions above, and nothing after it. No prose after the JSON. This run additionally constrains your final answer with a JSON schema (--json-schema) matching that same shape — match it. A clean pass with no findings is a valid verdict, but the gate checks this run's own record: an approval from an agent that never opened the diff or a changed file is recorded as UNVERIFIED."
 } >> "$PROMPT_FILE"

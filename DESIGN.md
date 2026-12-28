@@ -75,7 +75,8 @@ PR opened                                   spec / design doc / proposal
    only, since the wrapper isn't in the loop at all, so nothing mechanical stops a compromised
    or misbehaving agent from mutating the tree. `trusted` exists for own-repo/trusted-author use
    only; see "Security posture" below.
-2. **Fail closed.** A missing, empty, or unparseable verdict is UNVERIFIED — never green.
+2. **Fail closed.** A missing, empty, or unparseable verdict is UNVERIFIED — never green. So is
+   an approval from an agent that never opened the change (see "Evidence of a review" below).
    Skips are loud: any agent that doesn't run reports *why* in the gate output.
 3. **Evidence, not vibes.** Every finding cites `file:line` and a concrete failure scenario.
    Every verification claim includes the command run and its real output. No nits without
@@ -185,6 +186,26 @@ reasons, and only one of them is schema-checked:
   `findings[].severity` — and leaves the five display fields **entirely unconstrained**, accepting
   every JSON type, because `decide()` does too and the render layer sanitizes whatever arrives.
   Permitting merely "string or null" there is still stricter than the decider, and still a bug.
+
+### Evidence of a review
+
+An approval with no findings, even with a blank `summary`, is a valid verdict: a clean pass has
+nothing to report. The same object from an agent that never looked is not a review. The verdict
+can't tell the two apart, so the decider doesn't try to: `summary` stays on the display surface,
+unread. `pantheon.evidence` asks the run's own record instead.
+
+- **What counts.** At least one successful tool call that returned part of the change: a Bash
+  result holding a patch for a changed file, `show <ref>:<changed file>`, or a `Read` of a changed
+  file. A `--stat`, a log, a denied command, or a file outside the change doesn't count.
+- **What happens without it.** A green or yellow verdict becomes UNVERIFIED, and the reason shows
+  as that agent's top finding. Red stays red. A record that is missing or unreadable counts as no
+  evidence. A change with no files in it has nothing to open and isn't checked.
+- **Where the record comes from.** On the Action, `claude-code-action`'s `execution_file`, passed
+  to the decider by `action/lib/decide.sh`. On the CLI's `claude` lane, the message list that
+  `--output-format json --verbose` prints. The `codex`, `gemini` and `cursor` lanes leave no such
+  record, so the check is skipped there and the run says so.
+- **Honest limit.** It is a floor. Opening one changed file out of ten passes, and it says nothing
+  about how well the agent read what it opened.
 
 ## Provider lanes
 

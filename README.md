@@ -198,7 +198,9 @@ and the full doc index ([docs/README.md](https://github.com/G-Schumacher44/revie
 ## How the gate stays honest
 
 A missing, empty, or unparseable verdict can never render green — it degrades to `UNVERIFIED`,
-mechanically, so the one failure mode worse than an honest red can't happen quietly. Cross-review by
+mechanically, so the one failure mode worse than an honest red can't happen quietly. An approval
+also has to be backed by the run's own record that the agent opened the change: a clean pass with
+nothing to report stands, and one from an agent that never looked is `UNVERIFIED`. Cross-review by
 a second agent is the real backstop against a compromised agent's deceptive-but-schema-valid
 verdict, not a guarantee. Full model, honestly scoped:
 [SECURITY.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md) and DESIGN.md's
