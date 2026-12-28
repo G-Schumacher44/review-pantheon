@@ -105,7 +105,7 @@ REPO_NAME="test/repo" PR_NUMBER="1" PR_TITLE="test PR" \
 BASE_SHA="$(git -C "$ROOT" rev-parse HEAD~1)" HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)" \
 BASE_REF="dev" RULES_FILE="REVIEW_RULES.md" RULES_PRESENT="false" \
 RULES_CONTENT_PATH="$WORKDIR/rules.txt" EXECUTION="readonly" \
-GIT_WRAPPER_PATH="python3 $ROOT/pantheon/execution.py wrapper" \
+GIT_WRAPPER_PATH="$ROOT/action/lib/git-readonly.sh" \
   bash "$ROOT/action/lib/build_prompt.sh" artemis "$ROOT/agents" "$PROMPT_FILE" || build_status=$?
 
 if [[ $build_status -eq 0 && -s "$PROMPT_FILE" ]]; then
@@ -120,10 +120,48 @@ else
   fail "build_prompt.sh integration run" "prompt file missing the execution-context note"
 fi
 
-if grep -qF "$ROOT/pantheon/execution.py wrapper" "$PROMPT_FILE" 2>/dev/null; then
+if grep -qF "$ROOT/action/lib/git-readonly.sh" "$PROMPT_FILE" 2>/dev/null; then
   pass "the built prompt tells the agent the exact wrapper invocation to use"
 else
   fail "build_prompt.sh integration run" "prompt file missing the wrapper invocation string"
+fi
+
+# ---------------------------------------------------------------------------
+# PR description — Apollo audits it, so he must be handed it; Artemis must not be.
+# ---------------------------------------------------------------------------
+section "build_prompt.sh — PR description reaches apollo only"
+
+# build_with_body <agent> <body> — prints the built prompt
+build_with_body() {
+  REPO_NAME="test/repo" PR_NUMBER="1" PR_TITLE="test PR" PR_BODY="$2" \
+  BASE_SHA="$(git -C "$ROOT" rev-parse HEAD~1)" HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)" \
+  BASE_REF="dev" RULES_FILE="REVIEW_RULES.md" RULES_PRESENT="false" \
+  RULES_CONTENT_PATH="$WORKDIR/rules.txt" EXECUTION="readonly" \
+  GIT_WRAPPER_PATH="$ROOT/action/lib/git-readonly.sh" \
+    bash "$ROOT/action/lib/build_prompt.sh" "$1" "$ROOT/agents" "$WORKDIR/body.md" && cat "$WORKDIR/body.md"
+}
+
+BODY_MARK="the retry now covers every caller"
+if build_with_body apollo "$BODY_MARK" | grep -A1 "BEGIN PR DESCRIPTION" | grep -qF "$BODY_MARK"; then
+  pass "apollo's prompt carries the fenced PR description"
+else
+  fail "PR description" "missing from apollo's prompt"
+fi
+if build_with_body artemis "$BODY_MARK" | grep -qF "$BODY_MARK"; then
+  fail "PR description" "leaked into artemis's prompt"
+else
+  pass "artemis's prompt does not carry the PR description"
+fi
+if build_with_body apollo "" | grep -qF "PR description: empty"; then
+  pass "an empty PR description is stated, not silent"
+else
+  fail "PR description" "an empty description was not stated"
+fi
+BIG_BODY="$(printf 'a%.0s' $(seq 1 20005))"
+if build_with_body apollo "$BIG_BODY" | grep -qF "Cut at 20000 characters of 20005"; then
+  pass "an oversized PR description is cut and the cut is stated"
+else
+  fail "PR description" "an oversized description was not reported as cut"
 fi
 
 echo

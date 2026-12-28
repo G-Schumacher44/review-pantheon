@@ -47,7 +47,7 @@ directly (argv/PATH/environment construction, temp-file placement, `gate.conf` p
 console-script resolution, and similar). **No 1:1 duplication of the black-box exams** — a pytest
 file that would just re-run scenarios a `tests/test-*-python.sh` suite already covers as a black box
 doesn't get written; each file's own docstring states what black-box coverage it complements, not
-repeats (13 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
+repeats (17 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
 
 | Script | Covers |
 |---|---|
@@ -57,10 +57,14 @@ repeats (13 files, `tests/test_*.py`; verified against `git ls-tree -r tests/tes
 | `tests/test_counsel_mode.py` | `action.yml`'s `mode: counsel` wiring (issue #95) — the `mode` input's default, that `Enforce gate result` is the only step gated off in counsel mode, the never-fails `Counsel result` step, the gate/counsel agent-selection carve-outs, and the `continue-on-error` carve-out on the steps between auth and the combine step. |
 | `tests/test_docs_pin_drift.py` | `action.yml`'s upstream `claude-code-action` full-SHA pin vs. the pin SECURITY.md and DESIGN.md restate in prose — every doc naming a pin must name the LIVE one. The same hand-restated-value drift class as `tests/test_security_md_denied_commands.py`. |
 | `tests/test_execution.py` | `pantheon.execution.resolve_console_script`, the shared function behind both `pantheon.cli`'s and `pantheon.providers`' own console-script resolution. |
+| `tests/test_gate_coverage.py` | What the gate counts as reviewed (every listed agent, both sides of a moved file, which agents saw a recorded commit), plain text in the posted comment, and `install.sh` keeping its writes inside the target repo. |
 | `tests/test_jqjson.py` | `pantheon.jqjson`'s four functions directly and in isolation, parametrized across the JSON-boundary edge-case matrix. |
 | `tests/test_providers.py` | `pantheon.providers`' argv-construction, PATH-resolution, environment-construction, and timeout/process-group seams — the only coverage this module has, since no black-box suite drives it. |
 | `tests/test_render.py` | `pantheon.render`'s `_redact_repo_root_in_value` (the DATA-level repo-root redactor) and `_machine_tail_text`'s redact-before-serialize ordering — direct pure-function coverage for the two helpers a black-box round-trip through the CLI shim (`tests/test-render-comment-python.sh`) would obscure. |
 | `tests/test_security_md_denied_commands.py` | `SECURITY.md`'s "built-in read commands" section's prose list of denied command names vs. the live `pantheon.execution.DENIED_BUILTIN_BASH_COMMANDS` constant — both directions (an addition or removal on either side is a drift). The same hand-restated-list class as `tests/test_action_guard.py`'s `check_env_bindings` coverage. |
+| `tests/test_evidence.py` | `pantheon.evidence`: a clean review with nothing to report passes, an approval from a run that never opened the change is UNVERIFIED, and `action/lib/decide.sh` end to end. |
+| `tests/test_model_and_spec_settings.py` | The `model` and `spec_file` settings: Opus by default on both surfaces from one constant, and starter files that show the real defaults. |
+| `tests/test_specs.py` | `pantheon.specs`: which files count as a change's own spec, which are agreed and which are only the author's claim, and that both prompt builders say so when there is none. |
 | `tests/test_state.py` | `pantheon.state`'s cross-filesystem write safety — where `update_state()`'s temp file gets created, so a cross-device rename (`OSError(EXDEV)`) can never happen. |
 | `tests/test_verdict.py` | `pantheon.verdict.emit_github_output`'s `$GITHUB_OUTPUT` side effect. |
 | `tests/test_workflow_shape.py` | The consumer-facing workflow shape as an enforced control: plain `pull_request` trigger, no `pull_request_target`/`workflow_run`, least-privilege permissions, `persist-credentials: false`, and action.yml's upstream pin being a full commit SHA. |

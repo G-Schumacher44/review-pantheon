@@ -33,15 +33,21 @@
 # from the calling repo's checked-out working tree, for the same fork-PR-injection reason
 # REVIEW_RULES.md/DESIGN.md are (DESIGN.md's "Security posture").
 #
-# anthropics/claude-code-action is pinned below to a real, verified commit SHA — v1.0.195,
-# tag `v1.0.195` (the `v1` tag also currently resolves to this same commit; pin the full SHA,
+# anthropics/claude-code-action is pinned below to a real, verified commit SHA — v1.0.298,
+# tag `v1.0.298` (the `v1` tag also currently resolves to this same commit; pin the full SHA,
 # not a tag, since tags on that repo move):
-#   https://github.com/anthropics/claude-code-action/releases/tag/v1.0.195
-#   SHA: d40ddef4c030e508327d6e35a9c45f3368482c50
-# Verified by dereferencing the annotated tag object to its commit via the GitHub API (not
-# trusted from prose), then diffing that release's action.yml against the prior pin's — byte
-# identical, confirming no input/output/behavior change to how this file invokes it:
-#   https://raw.githubusercontent.com/anthropics/claude-code-action/d40ddef4c030e508327d6e35a9c45f3368482c50/action.yml
+#   https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+#   SHA: bbf0250c9672175517039bce8e01e0ec1dfc7b23
+# Verified by dereferencing the annotated tag to its commit in a clone, then reading what changed
+# since the prior pin (v1.0.195). It installs Claude Code 2.1.345. The inputs and outputs used
+# here are the same. Three defaults changed, and each is dealt with in this repo:
+#   - Sessions start in auto mode, where a safety review can allow calls our rules don't. The
+#     explicit `--permission-mode dontAsk` below comes later in the arguments and wins.
+#   - On PRs whose author has no write access, `python3` and other interpreters are denied. The
+#     git wrapper is therefore launched through action/lib/git-readonly.sh.
+#   - PRs from forks are skipped. No credential reaches those runs anyway, except in a private
+#     repo set to send secrets to forks, where the gate now ends unverified (SECURITY.md).
+#   https://github.com/anthropics/claude-code-action/compare/v1.0.195...v1.0.298
 # against that repo's own migration guide for what changed in its v1.0 rewrite:
 #   https://github.com/anthropics/claude-code-action/blob/main/docs/migration-guide.md
 # Confirmed real names (all four of our prior guesses needed correcting — see git history for
@@ -55,7 +61,7 @@
 #     model is gone). v1's outputs are `execution_file`, `branch_name`, `github_token`,
 #     `structured_output`, `session_id`. This action uses `structured_output`, populated by
 #     passing `--json-schema '<schema>'` in `claude_args` — see
-#     https://github.com/anthropics/claude-code-action/blob/d40ddef4c030e508327d6e35a9c45f3368482c50/docs/usage.md#structured-outputs.
+#     https://github.com/anthropics/claude-code-action/blob/bbf0250c9672175517039bce8e01e0ec1dfc7b23/docs/usage.md#structured-outputs.
 #     This is a materially better mechanism than the old "extract trailing JSON from raw text"
 #     approach the now-deleted vendored action/review.yml used to rely on (issue #36) — the
 #     schema is enforced by the upstream action itself, not just hoped for in a persona's
@@ -164,17 +170,18 @@ inputs:
     default: "REVIEW_RULES.md"
   spec_file:
     description: >-
-      Governing design/spec doc, relative to the checked-out target repo. Only used if it's
-      actually present there (same only-if-exists semantics as rules_file). When present, only
-      Apollo's prompt gets a pointer to it plus an instruction to check the delivered change
-      against it — every other agent's prompt is unaffected. A repo with no spec file gets
-      today's behavior unchanged.
+      Governing design/spec doc, relative to the checked-out target repo, read from the PR's base
+      commit. Only Apollo's prompt gets it, with an instruction to check the delivered change
+      against it. When it isn't there, Apollo is told so and says so in his summary. He also gets
+      the paths of the repo's other specs, marked by whether the PR names or edits them
+      (DESIGN.md, "Apollo's specs").
     required: false
     default: "DESIGN.md"
   model:
     description: >-
-      Optional Claude model id, passed through to every agent invocation as claude_args'
-      `--model`. Leave unset for anthropics/claude-code-action's own default.
+      Claude model for every agent, as an alias (opus, sonnet) or a full model id. Defaults to
+      opus. Set `sonnet` for cheaper, lighter reviews, or `default` to let Claude Code choose by
+      sign-in, which means Sonnet for a `claude setup-token` token.
     required: false
     default: ""
   post_comment:
@@ -187,8 +194,8 @@ inputs:
   execution:
     description: >-
       Tool-execution tier for every underlying claude-code-action invocation: "readonly" (the
-      default) restricts Bash to a read-only git allowlist (diff/show/log/status) — Read/Grep/
-      Glob stay unrestricted, they're already read-only by nature. Reviewing a PR diff is
+      default) restricts Bash to a read-only git allowlist (diff/show/log/status) and Read/Grep/
+      Glob to the checkout without its `.git` folder. Reviewing a PR diff is
       reviewing content that's 100% attacker-controlled on a fork, so this is the mechanical
       backstop behind the personas' own "read-only" instructions (which prompt injection can
       defeat, being prose). "trusted" restores full Bash, the pre-existing behavior — reserve it
@@ -382,6 +389,22 @@ runs:
     # counsel comment, never a failed job: see this action's `mode` input description, this file's
     # "resolve_ok" comment on the "Resolve gate configuration" step, and DESIGN.md's "counsel
     # mode" section for the fail-closed carve-out this is part of.
+    #
+    # base_sha (DIFF) vs policy_sha (POLICY ANCHOR) — issue #102's first finding. This step used
+    # to output a single `base_sha`, the merge-base of the default branch and HEAD, and every
+    # downstream base-pinned read (rules_file/spec_file/personas_path) anchored to it too. That
+    # conflates two different questions the CLI's `--branch` lane already keeps separate (see
+    # DESIGN.md's "Review modes" section, "`base_sha` anchors to the base branch TIP on both
+    # lanes"): what changed (the DIFF, which correctly wants the merge-base — three-dot diff
+    # semantics cover exactly what this branch changed, not what the base moved on to since) vs.
+    # which policy governs the review (which must be the base's CURRENT tip — a branch cut before
+    # the default branch tightened REVIEW_RULES.md, a custom persona, or gate.conf's execution=
+    # tier must still be reviewed under today's policy, not the stale one in force when it forked;
+    # pinning policy to the merge-base would silently under-enforce exactly the branches oldest
+    # enough to predate a tightened rule). `base_sha` below keeps its prior diff-only meaning
+    # (merge-base); `policy_sha` is new — the base ref's own tip, via `git rev-parse`, never the
+    # merge-base — and is what the "Resolve gate configuration" step's own `BASE_SHA` env now
+    # anchors base-pinned reads to for this lane.
     - name: Resolve workflow_dispatch context (counsel mode)
       id: wd-context
       if: ${{ inputs.mode == 'counsel' && github.event_name == 'workflow_dispatch' && steps.auth.outputs.gated != 'false' }}
@@ -404,6 +427,7 @@ runs:
           exit 1
         fi
         BASE_SHA="$(git merge-base "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")"
+        POLICY_SHA="$(git rev-parse "origin/${DEFAULT_BRANCH}")"
         SHA_RE='^[0-9a-f]{7,40}$'
         if ! [[ "$HEAD_SHA" =~ $SHA_RE ]]; then
           echo "::error::review-pantheon: unsafe resolved head SHA '$HEAD_SHA' — refusing to use it in any git command."
@@ -413,8 +437,13 @@ runs:
           echo "::error::review-pantheon: unsafe resolved base SHA '$BASE_SHA' — refusing to use it in any git command."
           exit 1
         fi
+        if ! [[ "$POLICY_SHA" =~ $SHA_RE ]]; then
+          echo "::error::review-pantheon: unsafe resolved policy-anchor SHA '$POLICY_SHA' — refusing to use it in any git command."
+          exit 1
+        fi
         echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
         echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+        echo "policy_sha=$POLICY_SHA" >> "$GITHUB_OUTPUT"
         echo "base_ref=$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
 
     - name: Resolve gate configuration
@@ -434,13 +463,21 @@ runs:
         MODEL: ${{ inputs.model }}
         EXECUTION: ${{ inputs.execution }}
         ACTION_PATH: ${{ github.action_path }}
-        # workflow_dispatch (counsel mode only) has no github.event.pull_request at all — its
-        # base SHA comes from the "Resolve workflow_dispatch context" step above instead. For
-        # every pull_request run (gate mode always; counsel mode's PR+label lane) this ternary
-        # resolves to exactly the same github.event.pull_request.base.sha as before mode existed
-        # — byte-identical for gate mode, which never sees any other event (enforced by the
-        # "Require an allowed trigger" step).
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        # This step's BASE_SHA is the POLICY anchor — every pantheon_base_pinned_read call below
+        # (personas_path, RULES_FILE, SPEC_FILE) resolves against it. workflow_dispatch (counsel
+        # mode only) has no github.event.pull_request at all, so it comes from the "Resolve
+        # workflow_dispatch context" step's `policy_sha` output — the default branch's current
+        # TIP, deliberately NOT that same step's `base_sha` (the merge-base, used only for the
+        # diff) — see that step's own comment and DESIGN.md's "Review modes" section for why the
+        # two must differ (issue #102): pinning policy to the merge-base would review a branch cut
+        # before the default branch tightened REVIEW_RULES.md/a persona/gate.conf's execution=
+        # tier under the stale, weaker policy in force when it forked. For every pull_request run
+        # (gate mode always; counsel mode's PR+label lane) this ternary resolves to exactly the
+        # same github.event.pull_request.base.sha as before mode existed — byte-identical for gate
+        # mode, which never sees any other event (enforced by the "Require an allowed trigger"
+        # step) — the PR's base SHA is already the base branch's tip at merge time, so no split is
+        # needed there.
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
       run: |
         set -euo pipefail
 
@@ -470,8 +507,9 @@ runs:
         # `pantheon/execution.py` shadow the trusted one via the cwd-prepend vector) — the
         # literal string below is what the model must type verbatim to match
         # `Bash($GIT_WRAPPER *)`, so no PYTHONPATH is embedded in it (execution.py imports
-        # nothing from the `pantheon` package itself).
-        GIT_WRAPPER="python3 $ACTION_PATH/pantheon/execution.py wrapper"
+        # nothing from the `pantheon` package itself). It must not start with `python3`: see
+        # git-readonly.sh.
+        GIT_WRAPPER="$ACTION_PATH/action/lib/git-readonly.sh"
         # DENIED_TOOLS is the deny-list companion to ALLOWED_TOOLS, and it is generated by
         # pantheon/execution.py's disallowed_tools_for() rather than duplicated here — that
         # function is the ONE source for the tier->deny decision, exactly as allowed_tools_for()
@@ -481,7 +519,12 @@ runs:
         # a test that never inspected these values at all).
         case "$EXECUTION" in
           readonly)
-            ALLOWED_TOOLS="Read,Grep,Glob,Bash($GIT_WRAPPER *)"
+            # Reads stay inside the checkout, plus the two pinned files the prompt points at (written
+            # below). Claude Code also lets a session read its own saved tool output, such as a long diff.
+            # The deny list keeps them out of `.git`. `//` starts an absolute path.
+            ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**)"
+            ALLOWED_TOOLS="$ALLOWED_TOOLS,Read(/$RUNNER_TEMP/pantheon-rules-content.txt),Read(/$RUNNER_TEMP/pantheon-spec-content.txt)"
+            ALLOWED_TOOLS="$ALLOWED_TOOLS,Bash($GIT_WRAPPER *)"
             DENIED_TOOLS="$(python3 "$ACTION_PATH/pantheon/execution.py" disallowed-tools readonly)"
             ;;
           trusted)
@@ -629,6 +672,12 @@ runs:
           exit 1
         fi
 
+        # No model set (or a `vars.*` that resolved to nothing) means the CLI's own default, from the
+        # same constant and with the same pinned cwd as the schema above.
+        if [ -z "$MODEL" ]; then
+          MODEL="$(cd "$ACTION_PATH" && PYTHONPATH="$ACTION_PATH" python3 -c 'from pantheon.providers import DEFAULT_CLAUDE_MODEL; print(DEFAULT_CLAUDE_MODEL)')"
+        fi
+
         # JSON_SCHEMA above contains only double quotes, never a single quote, so wrapping it
         # in single quotes here (for the CLI arg) needs no further escaping. ALLOWED_TOOLS
         # (computed above from the execution tier) never contains a double quote either.
@@ -657,10 +706,8 @@ runs:
           CLAUDE_ARGS="$CLAUDE_ARGS
         --disallowedTools \"$DENIED_TOOLS\""
         fi
-        if [ -n "$MODEL" ]; then
-          CLAUDE_ARGS="$CLAUDE_ARGS
+        CLAUDE_ARGS="$CLAUDE_ARGS
         --model $MODEL"
-        fi
 
         delim="pantheon_$(openssl rand -hex 16)"
         {
@@ -695,7 +742,8 @@ runs:
       run: |
         set -euo pipefail
         docs_only=true
-        changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+        # --no-renames lists both sides of a move, so docs-only means every path involved is docs.
+        changed="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
         if [ -z "$changed" ]; then
           docs_only=false
         else
@@ -745,7 +793,9 @@ runs:
       id: run-agent-artemis
       if: ${{ (contains(inputs.agents, 'artemis')) && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
       continue-on-error: true
-      uses: anthropics/claude-code-action@d40ddef4c030e508327d6e35a9c45f3368482c50 # v1.0.195 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.195
+      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -769,7 +819,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" artemis "$RUNNER_TEMP/artemis-raw.txt"
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-artemis.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" artemis
 
     # -------------------------------------------------------------------------------------
     # apollo — the docs-only exception: skips loudly instead of running (DESIGN.md)
@@ -789,6 +842,7 @@ runs:
         REPO_NAME: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_TITLE: ${{ github.event.pull_request.title }}
+        PR_BODY: ${{ github.event.pull_request.body }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         BASE_REF: ${{ github.event.pull_request.base.ref }}
@@ -815,7 +869,9 @@ runs:
       id: run-agent-apollo
       if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only != 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
       continue-on-error: true
-      uses: anthropics/claude-code-action@d40ddef4c030e508327d6e35a9c45f3368482c50 # v1.0.195 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.195
+      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -839,7 +895,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" apollo "$RUNNER_TEMP/apollo-raw.txt"
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-apollo.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" apollo
 
     # -------------------------------------------------------------------------------------
     # socrates / diogenes / plato — counsel agents. Not part of the default `agents` panel for
@@ -869,6 +928,13 @@ runs:
         PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
         PR_TITLE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.pull_request.title }}
         BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        # POLICY_SHA — issue #102: the base-pinned "Pinned to ... (${POLICY_SHA})" messaging in
+        # build_prompt.sh must name the commit rules/spec were ACTUALLY read from (the "Resolve
+        # gate configuration" step's own BASE_SHA, which is policy_sha here — the default branch's
+        # tip), never BASE_SHA above (the merge-base, correct for the diff range only). For a
+        # pull_request run the two are identical (github.event.pull_request.base.sha), so this
+        # changes nothing there.
+        POLICY_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
         BASE_REF: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_ref || github.event.pull_request.base.ref }}
         RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
@@ -896,7 +962,9 @@ runs:
       id: run-agent-socrates
       if: ${{ (contains(inputs.agents, 'socrates') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-socrates.outputs.build_ok == 'true' }}
       continue-on-error: true
-      uses: anthropics/claude-code-action@d40ddef4c030e508327d6e35a9c45f3368482c50 # v1.0.195 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.195
+      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -920,7 +988,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" socrates "$RUNNER_TEMP/socrates-raw.txt"
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-socrates.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" socrates
 
     - name: Build prompt (diogenes)
       id: build-prompt-diogenes
@@ -934,6 +1005,13 @@ runs:
         PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
         PR_TITLE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.pull_request.title }}
         BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        # POLICY_SHA — issue #102: the base-pinned "Pinned to ... (${POLICY_SHA})" messaging in
+        # build_prompt.sh must name the commit rules/spec were ACTUALLY read from (the "Resolve
+        # gate configuration" step's own BASE_SHA, which is policy_sha here — the default branch's
+        # tip), never BASE_SHA above (the merge-base, correct for the diff range only). For a
+        # pull_request run the two are identical (github.event.pull_request.base.sha), so this
+        # changes nothing there.
+        POLICY_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
         BASE_REF: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_ref || github.event.pull_request.base.ref }}
         RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
@@ -958,7 +1036,9 @@ runs:
       id: run-agent-diogenes
       if: ${{ (contains(inputs.agents, 'diogenes') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-diogenes.outputs.build_ok == 'true' }}
       continue-on-error: true
-      uses: anthropics/claude-code-action@d40ddef4c030e508327d6e35a9c45f3368482c50 # v1.0.195 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.195
+      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -982,7 +1062,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" diogenes "$RUNNER_TEMP/diogenes-raw.txt"
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-diogenes.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" diogenes
 
     - name: Build prompt (plato)
       id: build-prompt-plato
@@ -996,6 +1079,13 @@ runs:
         PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
         PR_TITLE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.pull_request.title }}
         BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        # POLICY_SHA — issue #102: the base-pinned "Pinned to ... (${POLICY_SHA})" messaging in
+        # build_prompt.sh must name the commit rules/spec were ACTUALLY read from (the "Resolve
+        # gate configuration" step's own BASE_SHA, which is policy_sha here — the default branch's
+        # tip), never BASE_SHA above (the merge-base, correct for the diff range only). For a
+        # pull_request run the two are identical (github.event.pull_request.base.sha), so this
+        # changes nothing there.
+        POLICY_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
         BASE_REF: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_ref || github.event.pull_request.base.ref }}
         RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
@@ -1020,7 +1110,9 @@ runs:
       id: run-agent-plato
       if: ${{ (contains(inputs.agents, 'plato') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-plato.outputs.build_ok == 'true' }}
       continue-on-error: true
-      uses: anthropics/claude-code-action@d40ddef4c030e508327d6e35a9c45f3368482c50 # v1.0.195 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.195
+      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
+      env:
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         anthropic_api_key: ${{ inputs.anthropic_api_key }}
@@ -1044,7 +1136,10 @@ runs:
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      run: PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py" plato "$RUNNER_TEMP/plato-raw.txt"
+        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        EXECUTION_FILE: ${{ steps.run-agent-plato.outputs.execution_file }}
+      run: bash "$ACTION_PATH/action/lib/decide.sh" plato
 
     # -------------------------------------------------------------------------------------
     # Combine + enforce — runs regardless of which/whether prior steps failed, because every
