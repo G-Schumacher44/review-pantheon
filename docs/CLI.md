@@ -71,10 +71,10 @@ install `gate.conf` for you — copy [`gate.conf.example`](../gate.conf.example)
 | Key | Default | Notes |
 |---|---|---|
 | `provider` | `claude` | Lane in `pantheon.providers` (`claude`, `codex`, `gemini`, `cursor`). |
-| `model` | *(empty)* | Lane-specific model id; empty means "let the lane pick its own default." |
+| `model` | *(empty)* | Model for the lane. Empty means `opus` on the `claude` lane, whatever your own Claude Code settings say, and the tool's own default on the others. `model=sonnet` costs less and misses more; `model=default` hands the choice back to Claude Code. |
 | `base_branch` | `main` | Merge base for the review diff — overridden by the PR's own `baseRefName` when `gh pr view` reports one. |
 | `rules_file` | `REVIEW_RULES.md` | Path (relative to target repo root) to the house-rules file. See [REVIEW_RULES.example.md](../REVIEW_RULES.example.md). |
-| `spec_file` | `DESIGN.md` | Governing spec doc — Apollo-only context, only-if-present. Set `spec_file=` (empty) to disable. |
+| `spec_file` | `DESIGN.md` | Governing spec doc, read from the base commit — Apollo-only context. He is told when it's missing. He also gets the repo's other specs, with the ones the PR names or edits marked; a `Spec: <path>` line in the description names one outright. Set `spec_file=` (empty) to disable the governing one. |
 | `agents` | `artemis apollo` | Space-separated panel for the standard gate. |
 | `execution` | `readonly` | `readonly` or `trusted` — see below. |
 
@@ -135,7 +135,7 @@ docstring and `tests/test-git-readonly-wrapper.sh`.
 
 **The built-in bypass — now denied under `readonly`.** Claude Code auto-approves a built-in set of
 read commands before `--allowedTools` is consulted, in every permission mode: `ls`, `cat`, `echo`,
-`pwd`, `head`, `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and bare
+`pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and bare
 read-only `git` forms. Those never reach the wrapper, so none of the forced-environment
 protections above applied to them.
 
@@ -143,7 +143,7 @@ protections above applied to them.
 precedence — so a bare `git status` or `cat` is refused rather than auto-approved. If you see a
 command refused under `readonly` that you expected to work, this is why, and it is intended;
 `trusted` restores full Bash. Note the scope: this closes the Bash path only. `Read`/`Grep`/`Glob`
-remain allowed and are **not path-scoped** — the neutral working directory is not a read
+remain allowed on every path but `.git` folders — the neutral working directory is not a read
 boundary, and the prompt deliberately hands the agent the checkout's absolute path to reach the
 repo with. What the neutral cwd buys is config isolation, not read confinement. See
 [SECURITY.md's "Execution tiers"](../SECURITY.md#execution-tiers) for the full scope note and
@@ -170,7 +170,11 @@ content being reviewed; not a substitute for `readonly` anywhere else.
 ## The state / follow-up model
 
 `.review-gate-state.json` lives at the target repo's root, bootstraps itself to `{}` on first
-run. Shape: `{"<pr-number>": {"reviewed_sha": "<sha>"}}`.
+run. Shape: `{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...]}}`.
+
+**A recorded SHA only counts for the agents that reviewed it.** After a `pantheon counsel` run, or
+a gate run with fewer agents, `pantheon gate` still reviews the full PR. An entry with no `agents`
+list, written by 0.4.0 or earlier, also gets one full review.
 
 **"Git-ignored" is a Way-A (`install.sh`) claim, not a universal one.** Only `install.sh` appends
 `.review-gate-state.json` to the target repo's `.gitignore` for you. Running `pantheon gate`
@@ -354,6 +358,8 @@ Or set `provider=codex` in `gate.conf` to make it the default for that repo. Onl
 integration-tested; `codex`, `gemini`, `cursor` are best-effort — each asserts its own CLI is on
 `PATH` and is unverified against your installed version, and (per [Execution
 tiers](#execution-tiers-readonly-vs-trusted) above) carries no readonly-tier tool restriction at
-all. `--provider` overrides `gate.conf` for a single run only.
+all. Only `claude` leaves a record of what the agent opened, so only there does the gate reject an
+approval from an agent that never looked at the change; on the other three it notes that the check
+was skipped. `--provider` overrides `gate.conf` for a single run only.
 
 </details>

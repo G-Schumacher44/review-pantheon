@@ -217,7 +217,7 @@ import signal
 import subprocess
 import sys
 
-from pantheon import execution, jqjson, verdict
+from pantheon import evidence, execution, jqjson, verdict
 
 __all__ = [
     "ProviderError",
@@ -358,6 +358,13 @@ def _extract_structured_output(envelope_text: str) -> str:
     already applies to every OTHER provider lane's raw output, applied here FIRST to isolate the
     envelope object itself before this function's own ``structured_output`` extraction runs —
     one shared algorithm, not a second copy of the same judgment call."""
+    messages = evidence.load_messages(envelope_text)
+    if messages:
+        # `--verbose` output: the envelope is the run's last `result` message. Never scanned as text
+        # below, since a whole run's worth of tool output is far too long for a suffix scan.
+        envelope_text = jqjson.dumps(
+            next((m for m in reversed(messages) if m.get("type") == "result"), {}), ensure_ascii=True
+        )
     candidate = verdict.extract_last_json(envelope_text)
     if not candidate:
         return envelope_text
@@ -371,6 +378,14 @@ def _extract_structured_output(envelope_text: str) -> str:
     if structured is None:
         return envelope_text
     return jqjson.dumps(structured, ensure_ascii=False)
+
+
+# The claude lane's model when none is configured, on the CLI and in the Action (action.yml derives it
+# from here, the way it derives the schema). Left to itself, Claude Code picks by sign-in: a
+# `claude setup-token` token, the usual one in CI, gets Sonnet, and an API key gets Opus. Naming one
+# keeps a review from being weaker because of how it signed in. An alias, not a version: each Claude
+# Code release maps it to the Opus it supports. `default` is Claude Code's own name for its choice.
+DEFAULT_CLAUDE_MODEL = "opus"
 
 
 def default_allowed_tools(repo_root: str | None = None) -> str:
@@ -715,6 +730,8 @@ def _provider_env(repo_root: str | None = None) -> dict[str, str]:
                 continue
         env[key] = value
     env.update(_PROVIDER_PYTHON_ENV_DEFENSIVE_CLEAR)
+    # Prompt text stays text: the prompt quotes the PR, so file attachments are off.
+    env["CLAUDE_CODE_DISABLE_ATTACHMENTS"] = "1"
     return env
 
 
@@ -879,6 +896,7 @@ def _claude(
     repo_root: str | None,
     neutral_cwd: str | None,
     disallowed_tools: str | None = None,
+    transcript_file: str | None = None,
 ) -> str:
     """Provider lane: Claude Code CLI. Default lane — the only one integration-tested (mirrors
     the retired bash CLI's ``claude.sh`` provider script, removed in #29). ``--permission-mode
@@ -993,10 +1011,14 @@ def _claude(
     if deny_tools:
         argv += ["--disallowedTools", deny_tools]
     argv += ["--permission-mode", "dontAsk"]
-    if model:
-        argv += ["--model", model]
-    argv += ["--output-format", "json", "--json-schema", VERDICT_JSON_SCHEMA]
+    argv += ["--model", model or DEFAULT_CLAUDE_MODEL]
+    # --verbose makes `--output-format json` print every message of the run instead of only the
+    # last one: the record pantheon.evidence reads to confirm the agent opened the change.
+    argv += ["--output-format", "json", "--verbose", "--json-schema", VERDICT_JSON_SCHEMA]
     envelope = _run(argv, timeout=timeout, cwd=neutral_cwd, repo_root=repo_root, merge_stderr=False)
+    if transcript_file is not None:
+        with open(transcript_file, "w", encoding="utf-8") as fh:
+            fh.write(envelope)
     return _extract_structured_output(envelope)
 
 
@@ -1008,6 +1030,7 @@ def _codex(
     repo_root: str | None,
     neutral_cwd: str | None,
     disallowed_tools: str | None = None,
+    transcript_file: str | None = None,
 ) -> str:
     """Provider lane: Codex CLI. Best-effort — mirrors the retired bash CLI's ``codex.sh``
     provider script's ``codex exec -`` invocation (removed in #29), prompt piped via stdin. No
@@ -1048,6 +1071,7 @@ def _gemini(
     repo_root: str | None,
     neutral_cwd: str | None,
     disallowed_tools: str | None = None,
+    transcript_file: str | None = None,
 ) -> str:
     """Provider lane: Gemini CLI. Best-effort — mirrors the retired bash CLI's ``gemini.sh``
     provider script's ``gemini -p <prompt> [-m <model>]`` invocation (removed in #29). No
@@ -1074,6 +1098,7 @@ def _cursor(
     repo_root: str | None,
     neutral_cwd: str | None,
     disallowed_tools: str | None = None,
+    transcript_file: str | None = None,
 ) -> str:
     """Provider lane: Cursor CLI (``cursor-agent``). Best-effort — mirrors the retired bash
     CLI's ``cursor.sh`` provider script's ``cursor-agent -p <prompt> [--model <model>]``
@@ -1106,6 +1131,7 @@ def provider_run(
     repo_root: str | None = None,
     neutral_cwd: str | None = None,
     disallowed_tools: str | None = None,
+    transcript_file: str | None = None,
 ) -> str:
     """Dispatches to the named provider lane and returns its raw stdout (merged with stderr, see
     :func:`_run`). ``provider`` must be one of :data:`KNOWN_PROVIDERS` — an unrecognized name is
@@ -1135,11 +1161,14 @@ def provider_run(
     :func:`_claude`'s own docstring for the built-in-Bash-bypass gap this closes and its
     ``None``-means-"fall back to the readonly deny list" contract (never conflated with an
     explicit ``""``, which ``pantheon.cli`` passes for ``trusted`` and which must stay a true
-    no-deny-list run, not silently reacquire the readonly one)."""
+    no-deny-list run, not silently reacquire the readonly one).
+
+    ``transcript_file``, when given, is where the ``claude`` lane saves the run's full message
+    record for :mod:`pantheon.evidence`. The other lanes have none and ignore it."""
     fn = _DISPATCH.get(provider)
     if fn is None:
         raise ProviderError(f"unknown provider lane '{provider}' (known: {', '.join(KNOWN_PROVIDERS)})")
-    return fn(model, prompt_file, allowed_tools, timeout, repo_root, neutral_cwd, disallowed_tools)
+    return fn(model, prompt_file, allowed_tools, timeout, repo_root, neutral_cwd, disallowed_tools, transcript_file)
 
 
 # ---------------------------------------------------------------------------------------------

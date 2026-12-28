@@ -5,7 +5,8 @@
 # Provider lane — claude, codex, gemini, or cursor.
 provider=claude
 
-# Lane-specific model id. Empty means "let the lane pick its own default".
+# Model for the lane. Empty means opus on the claude lane, and the tool's own default on the others.
+# On claude: sonnet costs less and misses more; default lets Claude Code pick.
 model=
 
 # Branch the review diff is computed against.
@@ -15,10 +16,9 @@ base_branch=main
 # blocker-class checks. See REVIEW_RULES.example.md for the shipped starting point.
 rules_file=REVIEW_RULES.md
 
-# Path (relative to the target repo root) to the governing design/spec doc. Only used if the
-# file is actually present there — when it is, Apollo's context (only Apollo's, no other
-# agent's) gets a pointer to it and an instruction to check the delivered change against the
-# sections relevant to what changed. Default: DESIGN.md. Set to empty (spec_file=) to disable.
+# Path (relative to the target repo root) to the governing design/spec doc, read from the base
+# branch. Apollo (only Apollo) checks the delivered change against the sections relevant to what
+# changed, and says so when the file isn't there. Default: DESIGN.md. Empty (spec_file=) disables it.
 spec_file=DESIGN.md
 
 # Space-separated list of agents to run for the standard gate.

@@ -242,12 +242,25 @@ def test_claude_env_still_forwards_a_legitimate_claude_config_dir(monkeypatch, p
     assert env["CLAUDE_CONFIG_DIR"] == str(legitimate_config_dir)
 
 
-def test_claude_omits_model_flag_when_empty(monkeypatch, prompt_file) -> None:
+def test_claude_names_opus_when_no_model_is_set(monkeypatch, prompt_file) -> None:
+    """Claude Code's own default depends on the sign-in, so a review must never leave it to that."""
     monkeypatch.setattr(providers, "_resolve_cli", _fake_resolve_present("claude"))
     captured = _install_fake_popen(monkeypatch)
 
     providers.provider_run("claude", "", prompt_file, "")
+    argv = captured["argv"]
+    assert argv.count("--model") == 1
+    assert argv[argv.index("--model") + 1] == providers.DEFAULT_CLAUDE_MODEL == "opus"
+
+
+@pytest.mark.parametrize("lane", ["codex", "gemini", "cursor"])
+def test_other_lanes_keep_their_own_default_model(monkeypatch, prompt_file, lane) -> None:
+    monkeypatch.setattr(providers, "_resolve_cli", _fake_resolve_present("cursor-agent" if lane == "cursor" else lane))
+    captured = _install_fake_popen(monkeypatch)
+
+    providers.provider_run(lane, "", prompt_file, "")
     assert "--model" not in captured["argv"]
+    assert "opus" not in captured["argv"]
 
 
 def test_explicit_allowed_tools_does_not_get_an_inferred_deny_list(monkeypatch, prompt_file) -> None:
@@ -746,10 +759,14 @@ def test_provider_env_forwards_only_the_explicit_allowlist(monkeypatch) -> None:
     assert env["ANTHROPIC_API_KEY"] == "sk-test-123"
     assert "SOME_RANDOM_VAR_NOT_ON_THE_ALLOWLIST" not in env
     # Never a blanket copy — every key present must come from the explicit allowlist, PATH (set
-    # by _provider_env itself from _filtered_path), or the Python-family defensive-clear keys.
-    allowed = (
-        set(providers._PROVIDER_ENV_PASSTHROUGH_KEYS) | {"PATH"} | set(providers._PROVIDER_PYTHON_ENV_DEFENSIVE_CLEAR)
-    )
+    # by _provider_env itself from _filtered_path), the Python-family defensive-clear keys, or the
+    # one setting it adds, which turns off file attachments in prompts.
+    allowed = {
+        *providers._PROVIDER_ENV_PASSTHROUGH_KEYS,
+        *providers._PROVIDER_PYTHON_ENV_DEFENSIVE_CLEAR,
+        "PATH",
+        "CLAUDE_CODE_DISABLE_ATTACHMENTS",
+    }
     assert set(env) <= allowed
 
 
@@ -794,6 +811,11 @@ def test_provider_env_path_is_always_filtered_never_ambient(monkeypatch, tmp_pat
     env = providers._provider_env()
     assert str(checkout) not in env["PATH"].split(os.pathsep)
     assert "/usr/bin" in env["PATH"].split(os.pathsep)
+
+
+def test_provider_env_turns_off_prompt_attachments(monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_ATTACHMENTS", "0")
+    assert providers._provider_env()["CLAUDE_CODE_DISABLE_ATTACHMENTS"] == "1"
 
 
 # ---------------------------------------------------------------------------------------------

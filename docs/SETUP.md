@@ -182,6 +182,26 @@ action"](../DESIGN.md#published-action) section for what's bundled, what's overr
 (`personas_path`, `agents`, `rules_file`, `spec_file`, `model`, `execution`), and the sequential-vs-matrix
 tradeoff this surface makes.
 
+### Model and spec
+
+Two inputs in the workflow's `with:` block decide most of what a review is worth. On the command line
+the same two are keys in `gate.conf` ([CLI.md](CLI.md)).
+
+| Input | Default | What it does |
+|---|---|---|
+| `model` | `opus` | The Claude model for every agent: an alias (`opus`, `sonnet`) or a full model id. |
+| `spec_file` | `DESIGN.md` | The doc Apollo holds every PR to, read from the PR's base branch. |
+
+**Model.** `opus` costs more per review than `sonnet` and finds more. An alias follows the Claude Code
+version the action installs, so `opus` means the newest Opus that version supports. `default` lets
+Claude Code pick by sign-in: Sonnet for a `claude setup-token` token, Opus for an API key. On a
+subscription, reviews draw on your plan's limits, and Opus uses them faster.
+
+**Spec.** Put the path to whatever doc your team treats as binding. A PR can't change the copy it's
+judged by, because the file is read from the base branch. If it isn't there, Apollo says so at the top
+of his summary and judges the PR against its own description and any other specs in the repo
+(DESIGN.md, ["Apollo's specs"](../DESIGN.md#apollos-specs)).
+
 `action.yml`'s auth surface is deliberately narrow — exactly two inputs, and it fails loud
 unless exactly one is set:
 

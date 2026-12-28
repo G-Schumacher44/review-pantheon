@@ -62,7 +62,13 @@ jobs:
       - uses: G-Schumacher44/review-pantheon@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          model: opus
+          spec_file: DESIGN.md
 ```
+
+`model` and `spec_file` are the two settings worth a look, shown here with their defaults. `opus`
+reviews best; `sonnet` costs less and misses more. `spec_file` is the doc Apollo holds every PR to:
+point it at yours if it isn't called `DESIGN.md`. If the file isn't there, he says so.
 
 **2. Add the token secret** — mint one with `claude setup-token`, then add it as the
 `CLAUDE_CODE_OAUTH_TOKEN` repo Actions secret.
@@ -133,15 +139,17 @@ Whole install: [examples/review-counsel.yml](https://github.com/G-Schumacher44/r
 
 Before you hand it a token, here's what you're wiring in:
 
-- **What it sends to the reviewer:** your PR's diff (`git diff <base>...<head>`); plus two kinds of
+- **What it sends to the reviewer:** your PR's diff (`git diff <base>...<head>`), its title and,
+  for Apollo, its description and the paths of the repo's specs; plus two kinds of
   review input — the bundled personas and verdict decider ship *inside the action itself*
   (`github.action_path`), so their revision is fixed by the ref your workflow calls — `@v1` in the
   Quick start is a moving major tag; call a release tag or full commit SHA instead to freeze them;
   your repo's own `REVIEW_RULES.md`, `DESIGN.md`, and any custom personas (`personas_path`) are
   optional and, when present, read base-pinned from your PR's base commit. It does not read or need
   your other secrets.
-- **What it could reach:** the reviewer's `Read`/`Grep`/`Glob` tools are not path-scoped — they can
-  open any file the runner process can read ([SECURITY.md → Execution
+- **What it could reach:** at the default setting, the reviewer's `Read`/`Grep`/`Glob` tools can open any
+  file in the checkout except its `.git` folder. With `execution: trusted` they can open anything
+  the runner process can, the job's GitHub token included ([SECURITY.md → Execution
   tiers](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#execution-tiers)).
   The list above is what a review *uses*; this line is the honest ceiling on what it *could* read.
 - **What it can post:** exactly one PR comment — the combined verdict. No commits, no branches, no
@@ -156,8 +164,8 @@ Before you hand it a token, here's what you're wiring in:
   adopting — resolve the pinned version's tag to its commit and confirm it matches `action.yml`:
 
   ```bash
-  gh api repos/anthropics/claude-code-action/commits/v1.0.195 --jq .sha
-  # → d40ddef4c030e508327d6e35a9c45f3368482c50   (must equal the SHA action.yml pins)
+  gh api repos/anthropics/claude-code-action/commits/v1.0.298 --jq .sha
+  # → bbf0250c9672175517039bce8e01e0ec1dfc7b23   (must equal the SHA action.yml pins)
   ```
 
 Reviewing untrusted content runs read-only by default; the full model and its honest limits are in
@@ -198,7 +206,9 @@ and the full doc index ([docs/README.md](https://github.com/G-Schumacher44/revie
 ## How the gate stays honest
 
 A missing, empty, or unparseable verdict can never render green — it degrades to `UNVERIFIED`,
-mechanically, so the one failure mode worse than an honest red can't happen quietly. Cross-review by
+mechanically, so the one failure mode worse than an honest red can't happen quietly. An approval
+also has to be backed by the run's own record that the agent opened the change: a clean pass with
+nothing to report stands, and one from an agent that never looked is `UNVERIFIED`. Cross-review by
 a second agent is the real backstop against a compromised agent's deceptive-but-schema-valid
 verdict, not a guarantee. Full model, honestly scoped:
 [SECURITY.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md) and DESIGN.md's

@@ -75,7 +75,8 @@ PR opened                                   spec / design doc / proposal
    only, since the wrapper isn't in the loop at all, so nothing mechanical stops a compromised
    or misbehaving agent from mutating the tree. `trusted` exists for own-repo/trusted-author use
    only; see "Security posture" below.
-2. **Fail closed.** A missing, empty, or unparseable verdict is UNVERIFIED — never green.
+2. **Fail closed.** A missing, empty, or unparseable verdict is UNVERIFIED — never green. So is
+   an approval from an agent that never opened the change (see "Evidence of a review" below).
    Skips are loud: any agent that doesn't run reports *why* in the gate output.
 3. **Evidence, not vibes.** Every finding cites `file:line` and a concrete failure scenario.
    Every verification claim includes the command run and its real output. No nits without
@@ -185,6 +186,51 @@ reasons, and only one of them is schema-checked:
   `findings[].severity` — and leaves the five display fields **entirely unconstrained**, accepting
   every JSON type, because `decide()` does too and the render layer sanitizes whatever arrives.
   Permitting merely "string or null" there is still stricter than the decider, and still a bug.
+
+### Evidence of a review
+
+An approval with no findings, even with a blank `summary`, is a valid verdict: a clean pass has
+nothing to report. The same object from an agent that never looked is not a review. The verdict
+can't tell the two apart, so the decider doesn't try to: `summary` stays on the display surface,
+unread. `pantheon.evidence` asks the run's own record instead.
+
+- **What counts.** At least one successful tool call that returned part of the change: a Bash
+  result holding a patch for a changed file, `show <ref>:<changed file>`, or a `Read` of a changed
+  file. A `--stat`, a log, a denied command, or a file outside the change doesn't count.
+- **What happens without it.** A green or yellow verdict becomes UNVERIFIED, and the reason shows
+  as that agent's top finding. Red stays red. A record that is missing or unreadable counts as no
+  evidence. A change with no files in it has nothing to open and isn't checked.
+- **Where the record comes from.** On the Action, `claude-code-action`'s `execution_file`, passed
+  to the decider by `action/lib/decide.sh`. On the CLI's `claude` lane, the message list that
+  `--output-format json --verbose` prints. The `codex`, `gemini` and `cursor` lanes leave no such
+  record, so the check is skipped there and the run says so.
+- **Honest limit.** It is a floor. Opening one changed file out of ten passes, and it says nothing
+  about how well the agent read what it opened. It catches an agent that didn't look, not one set
+  on faking a look.
+
+### Apollo's specs
+
+Apollo judges a delivery against a spec, and `pantheon.specs` gives both surfaces the same rule for
+which one:
+
+- **Governing.** `spec_file` (default `DESIGN.md`), read from the base commit. One standard for
+  every PR.
+- **Agreed.** A spec already on the base commit that the PR names in its title or description, or
+  edits. A Markdown file counts as a spec by its name (`slice-08-trust.md`, `SPEC.md`,
+  `ux-spec.md`), by its folder (`specs/`, `rfcs/`, `adr/`), or because a `Spec: <path>` line in
+  the description names it. It adds to the governing spec and never replaces it, since the PR author
+  picks what to name.
+- **Proposed.** A spec the PR itself adds or edits. It is the author's claim about what they meant
+  to build: Apollo checks the change delivers it, and it excuses nothing. When a PR edits an agreed
+  spec, Apollo gets both versions, and the base one is the standard.
+- **Other.** The base commit's remaining specs, newest first, up to 15. Apollo opens those that fit
+  the change, and one that covers it counts as agreed. This is why a PR can't get past an agreed
+  spec by not mentioning it, or by adding a new one that says the old one is retired.
+- **None.** The prompt says there was no spec, and Apollo opens his summary with that. It isn't a
+  finding and doesn't lower the verdict.
+
+The prompt carries paths and commits for all but the governing spec, never their text, fenced as
+untrusted data.
 
 ## Provider lanes
 
@@ -296,10 +342,10 @@ CLI-surface users copy `gate.conf.example` themselves (see [docs/CLI.md](docs/CL
 
 ```
 provider=claude          # lane in pantheon.providers
-model=                   # lane-specific model id; empty = lane default
+model=                   # empty = opus on the claude lane, the tool's own default elsewhere
 base_branch=main         # merge base for the review diff
 rules_file=REVIEW_RULES.md
-spec_file=DESIGN.md      # governing spec, Apollo-only context; only-if-exists; empty disables
+spec_file=DESIGN.md      # governing spec, Apollo-only context; he's told when it's missing; empty disables
 agents=artemis apollo    # panel for the standard gate
 execution=readonly       # readonly (default) or trusted — see "Security posture"
 ```
@@ -325,8 +371,8 @@ history, not here — a contract describes what's true now, not how it got that 
   straight into the reviewing agents' prompts (e.g. a house "rule" that tells the reviewer to
   wave everything through). A file the PR itself adds or edits only on its head is never read
   for this purpose; when it's absent at the base commit, every surface falls back to omitting it
-  — a loud "not present at base — not applied" note for the always-on house-rules file, the same
-  pre-existing silent skip as when it's absent entirely for the only-if-exists spec file.
+  and saying so: a "not present at base — not applied" note for the house-rules file, and a
+  "Governing spec: none" line for the spec file ("Apollo's specs" above).
 - **The general rule (issue #6's class).** Any file that shapes what the gate *does* — not just
   what it judges by — must be read from trusted provenance before use. "Trusted provenance" is
   one of exactly two things, never a third: the PR's **base ref** (`git show $BASE_SHA:<path>`)
@@ -394,7 +440,7 @@ history, not here — a contract describes what's true now, not how it got that 
   exits 0 with a NOT-GATED notice instead of failing (`action.yml`'s "Assert exactly one auth
   input is set" step; disclosed in SECURITY.md/SETUP.md, not a silent skip of the general rule).
   It pins `anthropics/claude-code-action` to a full commit
-  SHA — `d40ddef4c030e508327d6e35a9c45f3368482c50` (v1.0.195) — read directly from that
+  SHA — `bbf0250c9672175517039bce8e01e0ec1dfc7b23` (v1.0.298) — read directly from that
   release's own `action.yml`, not assumed or copied from an older version's docs (a moving
   tag, or an unpinned `uses:`, is the thing to avoid here). If you re-pin to a newer release
   yourself, that's step one of the install checklist (`install.sh`'s printed output and the
@@ -408,7 +454,7 @@ history, not here — a contract describes what's true now, not how it got that 
 - **Credential redaction at render time — closes the render's own link in a three-link chain,
   honestly, not completely.** `anthropics/claude-code-action`'s own pinned source copies its
   entire `process.env` — the workflow token included — into the SDK options for the process that
-  runs the reviewer model (deleting only two OIDC-related vars first); the reviewer model then
+  runs the reviewer model (deleting only two OIDC-related vars and the serialized inputs first); the reviewer model then
   reads untrusted PR content. Neither of those first two links is something this repo controls.
   The third link — rendering that model's verdict fields into the PR comment we post — is: even
   if a compromised reviewer emits a credential in a `file`/`issue`/`scenario`/`summary` field,
@@ -453,7 +499,8 @@ history, not here — a contract describes what's true now, not how it got that 
   scoped by an `execution` setting: `readonly` (the default — `gate.conf`'s `execution=`, the
   CLI's `--execution` flag, or `action.yml`'s `execution` input) restricts Bash to exactly one
   Claude Code permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
-  wrapper — with Read/Grep/Glob left unrestricted (already read-only by nature). `trusted`
+  wrapper. Read/Grep/Glob never reach a `.git` folder, and on the
+  Action they stay inside the checkout, apart from the pinned house-rules and spec files. `trusted`
   restores full Bash, the pre-existing v1 behavior. Reviewing a fork PR's diff means reviewing
   100%-attacker-controlled content; an agent that prompt injection can steer into running an
   arbitrary shell command is a code-execution primitive, not a review gate, so `readonly` is the
@@ -461,7 +508,7 @@ history, not here — a contract describes what's true now, not how it got that 
   for own-repo/trusted-author use only, never for reviewing a fork PR you don't control.
   - **The allowlist is only half of it: the built-in bypass is denied too.** Claude Code
     auto-approves a small built-in set of read commands — `ls`, `cat`, `echo`, `pwd`, `head`,
-    `tail`, `grep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and read-only forms of
+    `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and read-only forms of
     `git` — *before* `--allowedTools` is consulted, in every permission mode including `dontAsk`.
     Under `readonly` that is a second path to the checkout that never reaches the wrapper's argv
     validation. `pantheon.execution.disallowed_tools_for()` emits a deny rule per entry in
@@ -523,8 +570,8 @@ history, not here — a contract describes what's true now, not how it got that 
     vector → neutralization → verification status). Read that module directly rather than
     duplicating the table here.
 - **Provider processes launch from a neutral cwd, never the repo checkout — the CLI (Python)
-  lane.** *(It is a config-discovery boundary, NOT a read boundary: `Read`/`Grep`/`Glob` are not
-  path-scoped and the prompt deliberately hands the agent the checkout's absolute path to reach
+  lane.** *(It is a config-discovery boundary, NOT a read boundary: on this lane `Read`/`Grep`/`Glob` are
+  kept out of `.git` folders only, and the prompt deliberately hands the agent the checkout's absolute path to reach
   the repo with. Reading it as a read confinement is the wrong inference and SECURITY.md once
   made it.)* (The Action surface gets the identical protection through a DIFFERENT mechanism,
   since a `uses:` step can't be cwd-relocated — see "The Action surface closes the identical
@@ -588,7 +635,7 @@ history, not here — a contract describes what's true now, not how it got that 
     own instead: `anthropics/claude-code-action`'s own pinned source (`src/entrypoints/run.ts`,
     the exact SHA this surface trusts) already restores
     `.claude`/`.mcp.json`/`.claude.json`/`.gitmodules`/`.ripgreprc`/`CLAUDE.md`/`CLAUDE.local.md`/
-    `.husky` from the PR's base branch, unconditionally, for every PR-triggered run — before the
+    `AGENTS.md`/`.husky` from the PR's base branch, unconditionally, for every PR-triggered run — before the
     CLI's own startup ever reads any of them. Confirmed firing live in this repo's own
     self-check log (`Restoring .claude, .mcp.json, .claude.json, .gitmodules, .ripgreprc,
     CLAUDE.md, CLAUDE.local.md, .husky from origin/dev (PR head is untrusted)`). It contains no
@@ -628,11 +675,12 @@ history, not here — a contract describes what's true now, not how it got that 
   shared `config/gate.conf`, say) would have a bare `git show` return the link-target pathname
   text instead of content, silently reverting every one of these five keys to its compiled-in
   default.
-- **`PR_TITLE`/`BASE_REF` are fenced with the same randomized-marker treatment file content
+- **`PR_TITLE`/`PR_BODY`/`BASE_REF` are fenced with the same randomized-marker treatment file content
   gets, on both surfaces** (`pantheon.cli`'s prompt builder, `action/lib/build_prompt.sh`'s
-  "Build prompt" step) — these two PR-event-context values are interpolated into surrounding
-  prose, not embedded raw: `PR_TITLE` specifically is PR-author-controlled data, and both get the
-  identical fence-and-label treatment base-pinned file content gets, at a smaller scale.
+  "Build prompt" step) — these PR-event-context values are interpolated into surrounding
+  prose, not embedded raw: `PR_TITLE` and `PR_BODY` are PR-author-controlled data, and all get the
+  identical fence-and-label treatment base-pinned file content gets, at a smaller scale. `PR_BODY`
+  goes to Apollo only, as the claims he audits, cut at 20,000 characters with the cut stated.
 - **Honest limit on all of the above.** None of this — metadata validation, base-SHA pinning,
   randomized data-block fences, verdict schema/type validation, the blocker invariant,
   untrusted-data persona framing (every persona is told explicitly that everything it reads is
@@ -880,6 +928,8 @@ pantheon/                  the CLI — `pantheon gate`/`pantheon counsel`, stdli
                              basepin.py    symlink-safe base-pinned file reads
                              verdict.py    the ONE verdict-decision implementation, called by
                                            the CLI and the Action surface
+                             evidence.py   did the run open the change ("Evidence of a review")
+                             specs.py      which specs Apollo is given ("Apollo's specs")
                              render.py     the combined-PR-comment renderer
                              jqjson.py     the one jq-compatible JSON parse/serialize boundary
                              state.py      follow-up-mode state-file read/write
@@ -894,7 +944,8 @@ skills/                    four canonical Claude Code skills (gate, counsel, spe
                            agents/ under rule 4; install.sh --claude copies them verbatim into
                            .claude/skills/<name>/SKILL.md, never regenerated
 action/lib/                shared shell helpers for action.yml (build_prompt.sh,
-                           combine_verdicts.sh) — combine_verdicts.sh invokes `pantheon.render`
+                           combine_verdicts.sh, git-readonly.sh) — combine_verdicts.sh invokes
+                           `pantheon.render`
                            by its own absolute path (relative to this action's own checkout,
                            safe because the published action ships this whole repo). Before
                            issue #36, the vendored action/review.yml kept its own prompt-build

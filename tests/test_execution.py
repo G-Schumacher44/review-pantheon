@@ -665,3 +665,14 @@ def test_wrapper_cli_repo_root_flag_end_to_end_live_against_a_real_git_repo(tmp_
         os.chdir(original_cwd)
 
     assert rc == 0
+
+
+def test_readonly_keeps_the_reviewers_out_of_the_git_directory() -> None:
+    denied = execution.disallowed_tools_for("readonly").split(",")
+    assert "Read(//**/.git)" in denied and "Read(//**/.git/**)" in denied
+    assert execution.disallowed_tools_for("trusted") == ""
+
+
+def test_readonly_denies_every_grep_variant() -> None:
+    denied = execution.disallowed_tools_for("readonly").split(",")
+    assert {"Bash(grep *)", "Bash(rg *)", "Bash(egrep *)", "Bash(fgrep *)"} <= set(denied)

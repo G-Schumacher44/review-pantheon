@@ -546,6 +546,9 @@ DENIED_BUILTIN_BASH_COMMANDS: tuple[str, ...] = (
     "head",
     "tail",
     "grep",
+    "rg",
+    "egrep",
+    "fgrep",
     "find",
     "wc",
     "which",
@@ -556,6 +559,12 @@ DENIED_BUILTIN_BASH_COMMANDS: tuple[str, ...] = (
     "git",
 )
 
+# git's own directory, wherever it is (submodules included). The reviewers get history from the git
+# wrapper, so nothing needs to read it directly. Claude Code applies a Read rule to Grep and Glob too.
+# Checked live on Claude Code 2.1.358, with `//` as the start of an absolute path: Read, Grep and Glob
+# are refused for the folder, for files in it, and for a symlink that leads there.
+DENIED_READ_PATHS: tuple[str, ...] = ("//**/.git", "//**/.git/**")
+
 
 def disallowed_tools_for(tier: str) -> str:
     """Prints (returns) the --disallowedTools value for <tier> — the deny-list companion to
@@ -564,11 +573,12 @@ def disallowed_tools_for(tier: str) -> str:
     validate_execution() still fails safe, not open). "trusted" returns "" (no deny list — full
     Bash is the explicit, documented opt-in that tier grants; DESIGN.md's "Security posture" is
     the sole rationale, not this function). "readonly" returns one comma-joined deny entry per
-    :data:`DENIED_BUILTIN_BASH_COMMANDS`, each shaped ``Bash(<command> *)`` — matching this
-    module's own established prefix-rule shape (:func:`allowed_tools_for`'s ``Bash({wrapper_path}
-    *)``) and, per Claude Code's own documented precedence, evaluated BEFORE that built-in
-    always-approved set — see :data:`DENIED_BUILTIN_BASH_COMMANDS`'s own comment for why this
-    closes a real gap the wrapper's argv validation alone does not."""
+    :data:`DENIED_READ_PATHS` and per :data:`DENIED_BUILTIN_BASH_COMMANDS`. The latter are shaped
+    ``Bash(<command> *)`` — matching this module's own established prefix-rule shape
+    (:func:`allowed_tools_for`'s ``Bash({wrapper_path} *)``) and, per Claude Code's own documented
+    precedence, evaluated BEFORE that built-in always-approved set — see
+    :data:`DENIED_BUILTIN_BASH_COMMANDS`'s own comment for why this closes a real gap the wrapper's
+    argv validation alone does not."""
     if tier == "trusted":
         return ""
     # The prefix form alone, VERIFIED EMPIRICALLY rather than read off the docs. An earlier
@@ -580,7 +590,10 @@ def disallowed_tools_for(tier: str) -> str:
     #   ... --disallowedTools "Bash(pwd *)"                             -> REFUSED
     # so the trailing-wildcard form already matches the bare command. The exact-match half was
     # dead weight; a disproven hedge left in place is worse than one never written.
-    return ",".join(f"Bash({command} *)" for command in DENIED_BUILTIN_BASH_COMMANDS)
+    return ",".join(
+        [f"Bash({command} *)" for command in DENIED_BUILTIN_BASH_COMMANDS]
+        + [f"Read({path})" for path in DENIED_READ_PATHS]
+    )
 
 
 def validate_execution(value: str) -> bool:

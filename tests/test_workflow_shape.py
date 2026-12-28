@@ -13,7 +13,9 @@ expressions) and to the tier assertions in ``test_providers.py`` /
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,8 +111,8 @@ def test_checkout_does_not_persist_credentials() -> None:
 
     Third instance of this shape in this file (permissions and triggers were the first two):
     a presence check passes as soon as one occurrence is right. A second `actions/checkout`
-    added without the option would persist the token into `.git/config`, where the reviewer —
-    which is not path-scoped — can read it. Parse the steps and require it on each one.
+    added without the option would persist the token into `.git/config`, where a reviewer under the
+    trusted tier can read it. Parse the steps and require it on each one.
     """
     for name, body in _both():
         # Split on step boundaries ("- uses:" / "- name:" at list-item indentation).
@@ -122,7 +124,7 @@ def test_checkout_does_not_persist_credentials() -> None:
             assert re.search(r"^\s*persist-credentials:\s*false\s*$", step, re.M), (
                 f"{name}: actions/checkout step #{idx + 1} does not set "
                 "persist-credentials: false — that checkout writes the workflow token into "
-                ".git/config, which the reviewer can read (Read/Grep/Glob are not path-scoped)"
+                ".git/config, which the reviewer can read under the trusted tier"
             )
 
 
@@ -137,9 +139,18 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
     """
     action = (ROOT / "action.yml").read_text(encoding="utf-8")
 
-    assert re.search(r'readonly\)\s*\n\s*ALLOWED_TOOLS="Read,Grep,Glob,Bash\(\$GIT_WRAPPER \*\)"', action), (
-        "readonly must scope Bash to the wrapper prefix with Read/Grep/Glob unrestricted"
-    )
+    readonly = action.split("          readonly)\n")[1].split(";;")[0]
+    granted = "".join(re.findall(r'^\s*ALLOWED_TOOLS="(?:\$ALLOWED_TOOLS)?([^"]*)"', readonly, re.M))
+    # The prompt sends the reviewers to these two files, outside the checkout.
+    pinned = re.findall(r'^\s*(?:RULES|SPEC)_CONTENT_FILE="([^"]+)"', action, re.M)
+    assert len(pinned) == 2, pinned
+    assert granted.split(",") == [
+        "Read(./**)",
+        "Grep(./**)",
+        "Glob(./**)",
+        *(f"Read(/{path})" for path in pinned),
+        "Bash($GIT_WRAPPER *)",
+    ], "readonly must scope Bash to the wrapper, and file tools to the checkout and the pinned files"
     assert re.search(r"trusted\)\s*\n\s*ALLOWED_TOOLS='Read,Grep,Glob,Bash'", action), "trusted must grant full Bash"
     # The deny list must be sourced from the single Python function, not duplicated in YAML.
     assert "disallowed-tools readonly" in action, (
@@ -155,6 +166,39 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
         "DENIED_TOOLS must be passed through to claude_args — computing it and not passing it "
         "is the exact silent-reopen this test exists to catch"
     )
+
+
+def test_every_reviewer_step_turns_off_prompt_attachments() -> None:
+    """The prompt quotes the PR, so its text has to stay text."""
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    steps = re.split(r"^    - name: ", action, flags=re.M)
+    reviewers = [step for step in steps if "uses: anthropics/claude-code-action@" in step]
+    assert len(reviewers) == 5
+    for step in reviewers:
+        assert re.search(r'^        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1"', step, re.M), step.splitlines()[0]
+
+
+def test_the_git_wrapper_survives_the_upstream_deny_list(tmp_path) -> None:
+    """On a PR whose author has no write access, claude-code-action denies interpreters and shells
+    by name, and a deny rule beats our allow rule. A wrapper invoked as ``python3 ...`` would leave
+    the reviewers with no git at all, so it has to be a program called by its own path.
+    """
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    invocation = re.findall(r'^\s*GIT_WRAPPER="([^"]+)"$', action, re.M)
+    assert len(invocation) == 1 and " " not in invocation[0], invocation
+    assert invocation[0].startswith("$ACTION_PATH/"), invocation
+
+    launcher = Path(invocation[0].replace("$ACTION_PATH", str(ROOT)))
+    assert os.access(launcher, os.X_OK), f"{launcher} must be executable"
+
+    # From another directory, as in a consumer's checkout, it is the same argv-checking wrapper.
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "hello there"], cwd=tmp_path, check=True)
+    shown = subprocess.run([launcher, "log"], cwd=tmp_path, capture_output=True, text=True)
+    assert shown.returncode == 0 and "hello there" in shown.stdout, shown.stderr
+    refused = subprocess.run([launcher, "push", "origin", "x"], cwd=tmp_path, capture_output=True, text=True)
+    assert refused.returncode != 0 and "read-only" in refused.stderr
 
 
 def test_combine_step_forwards_the_reviewer_github_token() -> None:
