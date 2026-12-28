@@ -439,7 +439,7 @@ history, not here — a contract describes what's true now, not how it got that 
   exits 0 with a NOT-GATED notice instead of failing (`action.yml`'s "Assert exactly one auth
   input is set" step; disclosed in SECURITY.md/SETUP.md, not a silent skip of the general rule).
   It pins `anthropics/claude-code-action` to a full commit
-  SHA — `d40ddef4c030e508327d6e35a9c45f3368482c50` (v1.0.195) — read directly from that
+  SHA — `bbf0250c9672175517039bce8e01e0ec1dfc7b23` (v1.0.298) — read directly from that
   release's own `action.yml`, not assumed or copied from an older version's docs (a moving
   tag, or an unpinned `uses:`, is the thing to avoid here). If you re-pin to a newer release
   yourself, that's step one of the install checklist (`install.sh`'s printed output and the
@@ -453,7 +453,7 @@ history, not here — a contract describes what's true now, not how it got that 
 - **Credential redaction at render time — closes the render's own link in a three-link chain,
   honestly, not completely.** `anthropics/claude-code-action`'s own pinned source copies its
   entire `process.env` — the workflow token included — into the SDK options for the process that
-  runs the reviewer model (deleting only two OIDC-related vars first); the reviewer model then
+  runs the reviewer model (deleting only two OIDC-related vars and the serialized inputs first); the reviewer model then
   reads untrusted PR content. Neither of those first two links is something this repo controls.
   The third link — rendering that model's verdict fields into the PR comment we post — is: even
   if a compromised reviewer emits a credential in a `file`/`issue`/`scenario`/`summary` field,
@@ -633,7 +633,7 @@ history, not here — a contract describes what's true now, not how it got that 
     own instead: `anthropics/claude-code-action`'s own pinned source (`src/entrypoints/run.ts`,
     the exact SHA this surface trusts) already restores
     `.claude`/`.mcp.json`/`.claude.json`/`.gitmodules`/`.ripgreprc`/`CLAUDE.md`/`CLAUDE.local.md`/
-    `.husky` from the PR's base branch, unconditionally, for every PR-triggered run — before the
+    `AGENTS.md`/`.husky` from the PR's base branch, unconditionally, for every PR-triggered run — before the
     CLI's own startup ever reads any of them. Confirmed firing live in this repo's own
     self-check log (`Restoring .claude, .mcp.json, .claude.json, .gitmodules, .ripgreprc,
     CLAUDE.md, CLAUDE.local.md, .husky from origin/dev (PR head is untrusted)`). It contains no
@@ -940,7 +940,8 @@ skills/                    four canonical Claude Code skills (gate, counsel, spe
                            agents/ under rule 4; install.sh --claude copies them verbatim into
                            .claude/skills/<name>/SKILL.md, never regenerated
 action/lib/                shared shell helpers for action.yml (build_prompt.sh,
-                           combine_verdicts.sh) — combine_verdicts.sh invokes `pantheon.render`
+                           combine_verdicts.sh, git-readonly.sh) — combine_verdicts.sh invokes
+                           `pantheon.render`
                            by its own absolute path (relative to this action's own checkout,
                            safe because the published action ships this whole repo). Before
                            issue #36, the vendored action/review.yml kept its own prompt-build

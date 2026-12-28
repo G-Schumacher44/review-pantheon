@@ -105,7 +105,7 @@ REPO_NAME="test/repo" PR_NUMBER="1" PR_TITLE="test PR" \
 BASE_SHA="$(git -C "$ROOT" rev-parse HEAD~1)" HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)" \
 BASE_REF="dev" RULES_FILE="REVIEW_RULES.md" RULES_PRESENT="false" \
 RULES_CONTENT_PATH="$WORKDIR/rules.txt" EXECUTION="readonly" \
-GIT_WRAPPER_PATH="python3 $ROOT/pantheon/execution.py wrapper" \
+GIT_WRAPPER_PATH="$ROOT/action/lib/git-readonly.sh" \
   bash "$ROOT/action/lib/build_prompt.sh" artemis "$ROOT/agents" "$PROMPT_FILE" || build_status=$?
 
 if [[ $build_status -eq 0 && -s "$PROMPT_FILE" ]]; then
@@ -120,7 +120,7 @@ else
   fail "build_prompt.sh integration run" "prompt file missing the execution-context note"
 fi
 
-if grep -qF "$ROOT/pantheon/execution.py wrapper" "$PROMPT_FILE" 2>/dev/null; then
+if grep -qF "$ROOT/action/lib/git-readonly.sh" "$PROMPT_FILE" 2>/dev/null; then
   pass "the built prompt tells the agent the exact wrapper invocation to use"
 else
   fail "build_prompt.sh integration run" "prompt file missing the wrapper invocation string"
@@ -137,7 +137,7 @@ build_with_body() {
   BASE_SHA="$(git -C "$ROOT" rev-parse HEAD~1)" HEAD_SHA="$(git -C "$ROOT" rev-parse HEAD)" \
   BASE_REF="dev" RULES_FILE="REVIEW_RULES.md" RULES_PRESENT="false" \
   RULES_CONTENT_PATH="$WORKDIR/rules.txt" EXECUTION="readonly" \
-  GIT_WRAPPER_PATH="python3 $ROOT/pantheon/execution.py wrapper" \
+  GIT_WRAPPER_PATH="$ROOT/action/lib/git-readonly.sh" \
     bash "$ROOT/action/lib/build_prompt.sh" "$1" "$ROOT/agents" "$WORKDIR/body.md" && cat "$WORKDIR/body.md"
 }
 

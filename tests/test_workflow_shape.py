@@ -13,7 +13,9 @@ expressions) and to the tier assertions in ``test_providers.py`` /
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -155,6 +157,29 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
         "DENIED_TOOLS must be passed through to claude_args — computing it and not passing it "
         "is the exact silent-reopen this test exists to catch"
     )
+
+
+def test_the_git_wrapper_survives_the_upstream_deny_list(tmp_path) -> None:
+    """On a PR whose author has no write access, claude-code-action denies interpreters and shells
+    by name, and a deny rule beats our allow rule. A wrapper invoked as ``python3 ...`` would leave
+    the reviewers with no git at all, so it has to be a program called by its own path.
+    """
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    invocation = re.findall(r'^\s*GIT_WRAPPER="([^"]+)"$', action, re.M)
+    assert len(invocation) == 1 and " " not in invocation[0], invocation
+    assert invocation[0].startswith("$ACTION_PATH/"), invocation
+
+    launcher = Path(invocation[0].replace("$ACTION_PATH", str(ROOT)))
+    assert os.access(launcher, os.X_OK), f"{launcher} must be executable"
+
+    # From another directory, as in a consumer's checkout, it is the same argv-checking wrapper.
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "hello there"], cwd=tmp_path, check=True)
+    shown = subprocess.run([launcher, "log"], cwd=tmp_path, capture_output=True, text=True)
+    assert shown.returncode == 0 and "hello there" in shown.stdout, shown.stderr
+    refused = subprocess.run([launcher, "push", "origin", "x"], cwd=tmp_path, capture_output=True, text=True)
+    assert refused.returncode != 0 and "read-only" in refused.stderr
 
 
 def test_combine_step_forwards_the_reviewer_github_token() -> None:

@@ -163,8 +163,8 @@ Before you hand it a token, here's what you're wiring in:
   adopting — resolve the pinned version's tag to its commit and confirm it matches `action.yml`:
 
   ```bash
-  gh api repos/anthropics/claude-code-action/commits/v1.0.195 --jq .sha
-  # → d40ddef4c030e508327d6e35a9c45f3368482c50   (must equal the SHA action.yml pins)
+  gh api repos/anthropics/claude-code-action/commits/v1.0.298 --jq .sha
+  # → bbf0250c9672175517039bce8e01e0ec1dfc7b23   (must equal the SHA action.yml pins)
   ```
 
 Reviewing untrusted content runs read-only by default; the full model and its honest limits are in

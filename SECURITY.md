@@ -33,7 +33,7 @@ surfaces this repo directly controls, independent of every layer above.
   `contents: read` / `pull-requests: write` block — widening it defeats this layer.
 - **The reviewer is pinned, not a moving target.** The published action pins
   `anthropics/claude-code-action` to a full commit SHA
-  (`d40ddef4c030e508327d6e35a9c45f3368482c50`, v1.0.195), not a floating tag — every consumer
+  (`bbf0250c9672175517039bce8e01e0ec1dfc7b23`, v1.0.298), not a floating tag — every consumer
   inherits that pin. Way A adds a second pin on top: its generated stub references
   `G-Schumacher44/review-pantheon` by a full commit SHA, not the floating `v1` tag Way C uses.
   Re-pinning either is an explicit, auditable edit, never a silent change under a consumer.
@@ -88,6 +88,9 @@ pinning a permanently-red check. **A green check on a fork PR means the gate ski
 change passed — review it manually.** Think twice before making this a *required* check on a repo
 that accepts outside contributions: a required check that reports success with every step skipped
 reads as "reviewed" when nothing was.
+
+A private repo can be set to send secrets to workflows from forks. The credential then arrives, but
+`claude-code-action` skips PRs from forks, so the check ends UNVERIFIED and blocks.
 
 ### Never use `pull_request_target`
 
