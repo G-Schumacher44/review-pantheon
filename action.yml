@@ -725,7 +725,8 @@ runs:
       run: |
         set -euo pipefail
         docs_only=true
-        changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+        # --no-renames lists both sides of a move, so docs-only means every path involved is docs.
+        changed="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
         if [ -z "$changed" ]; then
           docs_only=false
         else

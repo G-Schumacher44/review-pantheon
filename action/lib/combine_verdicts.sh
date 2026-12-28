@@ -66,7 +66,10 @@ pantheon_render_comment() {
 
 # Word-split $AGENTS into an array once, so downstream calls into the shared renderer can pass
 # it as "${AGENT_LIST[@]}" instead of relying on unquoted-expansion word splitting everywhere.
-read -ra AGENT_LIST <<< "$AGENTS"
+# `-d ''` reads the WHOLE value: `agents` can be a multi-line YAML block, and stopping at the first
+# newline would leave an agent that ran (action.yml launches on contains()) out of the overall
+# color. `read` exits 1 at end of input with that delimiter, hence `|| true`.
+read -r -d '' -a AGENT_LIST <<< "$AGENTS" || true
 
 for agent in "${AGENT_LIST[@]}"; do
   upper="$(printf '%s' "$agent" | tr '[:lower:]' '[:upper:]')"

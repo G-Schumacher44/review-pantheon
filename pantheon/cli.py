@@ -1287,8 +1287,9 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # here instead of a genuine, deliberate no-deny-list signal).
     disallowed_tools = execution.disallowed_tools_for(execution_tier)
 
-    # Docs-only detection.
-    changed = _git(["diff", "--name-only", diff_range], cwd=repo_root).stdout
+    # Docs-only detection. --no-renames lists both sides of a move, so docs-only means every path
+    # involved is docs.
+    changed = _git(["diff", "--no-renames", "--name-only", diff_range], cwd=repo_root).stdout
     changed_files = [f for f in changed.splitlines() if f]
     docs_only = False if not changed_files else all(f.endswith(".md") or f.startswith("docs/") for f in changed_files)
 
@@ -1313,7 +1314,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # Branch mode keeps no state. The PR lane dedupes by head SHA so a re-run on an unchanged PR
     # is a no-op; a pre-PR gate run is always deliberate — you just committed a fix and want to
     # know if it worked — and a "nothing new to gate" refusal there would defeat the whole loop.
-    seen_sha = "" if branch_mode else state.reviewed_sha_for(gate_state, pr_number)
+    seen_sha = "" if branch_mode else state.reviewed_sha_for(gate_state, pr_number, agents)
     followup_note = ""
     if seen_sha:
         if seen_sha == head_sha:
@@ -1464,7 +1465,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         # entirely and computed the exit code purely from `overall`, landing on 0 for a green
         # verdict even when the state write had visibly failed). See pantheon.state.update_state's
         # own docstring for the full rationale and tests/test_state.py's chmod-555 live fixture.
-        state_write_ok = state.update_state(overall, pr_number, head_sha, state_file, workdir)
+        state_write_ok = state.update_state(overall, pr_number, head_sha, state_file, workdir, agents)
         if not state_write_ok:
             _die(
                 f"comment posted to PR #{pr_number} but failed to persist {state_file} "

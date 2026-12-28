@@ -567,7 +567,7 @@ def test_run_gate_checks_update_state_return_value_before_computing_exit_code() 
     import inspect
 
     source = inspect.getsource(cli_module.run_gate)
-    call_line = "state.update_state(overall, pr_number, head_sha, state_file, workdir)"
+    call_line = "state.update_state(overall, pr_number, head_sha, state_file, workdir, agents)"
     assert call_line in source, "run_gate()'s update_state() call site changed shape — update this guard"
     # The call's result must be captured into a variable (not a bare, discarded statement) and
     # that variable must be checked before this function's own final `return` — a bare

@@ -424,6 +424,10 @@ def sanitize_inline(s: Any, repo_root: str | None = None) -> str:
         tag in GitHub's comment renderer.
       - ``@`` replaced with the fullwidth lookalike ＠ (U+FF20), so a model's text can't page an
         arbitrary user/team via a real GitHub notification.
+      - Markdown image and link syntax broken (``![``, ``](``, ``][``, ``]:``), so a model's text
+        can't embed an image GitHub fetches when the comment is viewed, or hide a URL behind
+        other words. Brackets on their own are untouched: a path like ``app/[id]/page.tsx`` sits
+        in a code span, where a backslash would show.
 
     The machine tail (the nested "Raw verdict JSON" block, see this module's docstring) needs no
     equivalent NUL handling: a JSON serializer always escapes control characters — including NUL
@@ -447,6 +451,9 @@ def sanitize_inline(s: Any, repo_root: str | None = None) -> str:
     s = s.replace("<", "&lt;")
     s = s.replace(">", "&gt;")
     s = s.replace("@", "＠")
+    s = s.replace("![", "!\\[")
+    for tail in ("(", "[", ":"):
+        s = s.replace(f"]{tail}", f"]\\{tail}")
     return s
 
 

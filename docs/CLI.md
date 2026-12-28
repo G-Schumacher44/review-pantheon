@@ -170,7 +170,11 @@ content being reviewed; not a substitute for `readonly` anywhere else.
 ## The state / follow-up model
 
 `.review-gate-state.json` lives at the target repo's root, bootstraps itself to `{}` on first
-run. Shape: `{"<pr-number>": {"reviewed_sha": "<sha>"}}`.
+run. Shape: `{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...]}}`.
+
+**A recorded SHA only counts for the agents that reviewed it.** After a `pantheon counsel` run, or
+a gate run with fewer agents, `pantheon gate` still reviews the full PR. An entry with no `agents`
+list, written by 0.4.0 or earlier, also gets one full review.
 
 **"Git-ignored" is a Way-A (`install.sh`) claim, not a universal one.** Only `install.sh` appends
 `.review-gate-state.json` to the target repo's `.gitignore` for you. Running `pantheon gate`
