@@ -649,11 +649,12 @@ history, not here — a contract describes what's true now, not how it got that 
   shared `config/gate.conf`, say) would have a bare `git show` return the link-target pathname
   text instead of content, silently reverting every one of these five keys to its compiled-in
   default.
-- **`PR_TITLE`/`BASE_REF` are fenced with the same randomized-marker treatment file content
+- **`PR_TITLE`/`PR_BODY`/`BASE_REF` are fenced with the same randomized-marker treatment file content
   gets, on both surfaces** (`pantheon.cli`'s prompt builder, `action/lib/build_prompt.sh`'s
-  "Build prompt" step) — these two PR-event-context values are interpolated into surrounding
-  prose, not embedded raw: `PR_TITLE` specifically is PR-author-controlled data, and both get the
-  identical fence-and-label treatment base-pinned file content gets, at a smaller scale.
+  "Build prompt" step) — these PR-event-context values are interpolated into surrounding
+  prose, not embedded raw: `PR_TITLE` and `PR_BODY` are PR-author-controlled data, and all get the
+  identical fence-and-label treatment base-pinned file content gets, at a smaller scale. `PR_BODY`
+  goes to Apollo only, as the claims he audits, cut at 20,000 characters with the cut stated.
 - **Honest limit on all of the above.** None of this — metadata validation, base-SHA pinning,
   randomized data-block fences, verdict schema/type validation, the blocker invariant,
   untrusted-data persona framing (every persona is told explicitly that everything it reads is

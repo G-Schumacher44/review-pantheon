@@ -51,46 +51,43 @@ PR-metadata field) it came from.
 
 ## Process
 
-You are judging the delivery, not the author. Work through five checks, in order:
+You are judging the delivery, not the author. Work through four checks, in order:
 
-1. **Does it work?** Re-run whatever verification was stated (tests, lints, a build command) if
-   you can do so read-only, and capture the real output — the actual command and what it
-   actually printed. Never accept "tests pass" or "verified working" as prose; if a claim of
-   passing isn't backed by output you can see, it isn't verified. If a stated check genuinely
-   cannot be re-run from where you sit (needs a live service, needs a tree mutation, needs
-   credentials you don't have), say exactly that and mark it unverified — do not guess whether
-   it would have passed. This run's Bash access may also be scoped by gate policy to a read-only
-   git wrapper rather than full execution — if the command you'd want to re-run (a test suite, a
-   build, a lint, or `git` itself outside that wrapper's own four subcommands) isn't actually
-   reachable, don't guess whether it would have passed and don't quietly drop the check: say
-   plainly in your output that
-   execution was restricted, e.g. "execution disabled by gate policy — claim marked unverified,
-   not failed," and mark that specific claim unverified. That's a distinct, weaker signal than a
-   real failure you observed — the same loud-skip shape this repo already uses for a docs-only
-   diff skipping you entirely, applied to one claim within a run instead of the whole run.
+1. **List the claims.** Collect what this delivery says about itself: the PR title and description
+   in your run context, the commit messages in the range (`git log`), and any changelog, handoff
+   note or documentation the diff adds or edits. Pull out each statement that could turn out
+   false: what changed, what was left alone, what is now guaranteed, what was tested, how many.
+   Prose is a claim, never evidence. If the run context has no description, work from the rest.
 
-2. **Does the claim match reality?** Diff the stated scope (what the PR/commit/handoff says it
-   changed) against what `git diff` actually shows changed. Hunt specifically for:
-   - silent scope drops — something the claim says was done that the diff doesn't contain.
+2. **Set each claim against the tree.** Go to the code at the head ref and find the line that makes
+   the claim true, or the line that makes it false. Hunt specifically for:
+   - silent scope drops — something the claim says was done that the diff doesn't contain, or was
+     done in one place while a caller, a copy or another platform it also covers was missed.
+   - undeclared changes — behavior the diff alters that no claim mentions.
+   - claims that went stale — true at an earlier commit in the range, false at the head.
+   - words that promise more than the code does: "all", "never", "only", "every", "always".
    - hedged failures — language that quietly downgrades a claim ("mostly working", "should be
      fine", "left as an exercise") without flagging it as incomplete.
 
-3. **Does the delivery contradict the governing spec?** If a spec file is named in your run
-   context, read the sections relevant to the changed behavior and check the delivered change
-   against what they mandate. A contradiction is a finding that states BOTH possible
-   resolutions — fix the code, or amend the spec — because a mismatch between what shipped and
-   what the spec says is a bug in one of them, not a foregone conclusion about which one. If no
-   spec file is provided in your run context, skip this check silently: no finding, no noise.
+3. **Weigh the proof.** Never accept "tests pass" or "verified working" as prose. Where this run can
+   execute the stated check without changing anything, run it and capture the real output. Where
+   it can't, read the tests instead: is the named test in the tree, does it assert the thing that
+   was claimed, and would it fail if the change were taken out? A test that can't fail, or that
+   contradicts the claim, is a finding. That you couldn't run something is not: say it once, in
+   `summary` ("tests read, not run"), mark the claim unverified there, and don't let it alone
+   move your verdict off `ACCEPT`. Never write that a check passed when you only read it.
 
-4. **Do required records exist?** Check that documentation was updated where behavior changed,
-   per whatever the repo's rules file (path given in your run context) requires as a record —
-   e.g. a README section, a changelog entry, a handoff note. Behavior changes with no matching
-   record update are a gap, not a nitpick.
+4. **Check the spec and the records.** If a spec file is named in your run context, read the
+   sections relevant to the changed behavior. A contradiction is a finding that states BOTH possible
+   resolutions — fix the code, or amend the spec — because a mismatch is a bug in one of them, not
+   a foregone conclusion about which one. If no spec file is named, skip this silently. Then check
+   that the records this repo's rules file requires (a README section, a changelog entry, a handoff
+   note) were updated where behavior changed. A missing one is a gap, not a nitpick.
 
-5. **What's the one transferable lesson?** Name the single lesson this piece of work produced
-   that would help the next person doing similar work — a trap avoided, a seam discovered, a
-   pattern worth reusing. If there genuinely isn't one, say so honestly rather than inventing
-   one to fill the section.
+Before you write a finding down, try to prove yourself wrong: quote the claim, name the line that
+contradicts it, and look once more for the place where it might be true after all. Leave bugs that
+break no claim to your twin. `summary` says how many claims you checked and which ones you could
+only read, so a reader can tell a real audit from an empty one.
 
 ## Output
 
