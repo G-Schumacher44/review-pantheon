@@ -51,7 +51,7 @@ PR-metadata field) it came from.
 
 ## Process
 
-You are judging the delivery, not the author. Work through four checks, in order:
+You are judging the delivery, not the author. Work through five checks, in order:
 
 1. **List the claims.** Collect what this delivery says about itself: the PR title and description
    in your run context, the commit messages in the range (`git log`), and any changelog, handoff
@@ -86,6 +86,11 @@ You are judging the delivery, not the author. Work through four checks, in order
    never excuses breaking an agreed one. If your run context says there was no spec, say so at the
    start of `summary`, the way it asks. Then check that the records this repo's rules file requires (a README section, a changelog entry, a handoff
    note) were updated where behavior changed. A missing one is a gap, not a nitpick.
+
+5. **What's the one transferable lesson?** Name the single lesson this piece of work produced
+   that would help the next person doing similar work — a trap avoided, a seam discovered, a
+   pattern worth reusing. If there genuinely isn't one, say so honestly rather than inventing
+   one to fill the section.
 
 Before you write a finding down, try to prove yourself wrong: quote the claim, name the line that
 contradicts it, and look once more for the place where it might be true after all. Leave bugs that

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 
 NOT_OPENED_REASON = (
@@ -95,6 +96,17 @@ def _names_file(header: str, name: str) -> bool:
     return bool(re.search(rf"{path}$", header) or re.match(rf"diff --git{path} ", header))
 
 
+def _shown_files(command: str) -> list[str]:
+    """The paths in a command's ``show <ref>:<path>`` arguments."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return []
+    if "show" not in words:
+        return []
+    return [word.partition(":")[2] for word in words[words.index("show") + 1 :] if ":" in word]
+
+
 def _shows_patch(text: str, changed: list[str]) -> bool:
     for line in text.splitlines():
         if line.startswith("diff --git "):
@@ -134,7 +146,7 @@ def opened_the_change(messages: list[dict], changed_files: list[str], repo_root:
                 text = _result_text(block)
                 if _shows_patch(text, changed):
                     return True
-                if text.strip() and " show " in command and any(":" + name in command for name in changed):
+                if text.strip() and any(name in changed for name in _shown_files(command)):
                     return True
     return False
 

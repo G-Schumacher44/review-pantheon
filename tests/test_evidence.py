@@ -49,6 +49,7 @@ OPENED = {
         [{"type": "text", "text": PATCH}],
         False,
     ),
+    "a changed file at a commit, quoted": ("Bash", {"command": f"{WRAPPER} show 'abc:src/gate.py'"}, "b\n", False),
     "a moved file, by its old path": (
         "Bash",
         {"command": f"{WRAPPER} diff a...b"},
@@ -69,6 +70,12 @@ NOT_OPENED = {
         "Bash",
         {"command": f"{WRAPPER} log -p"},
         "diff --git a/docs/README.md b/docs/README.md\n+x\n",
+        False,
+    ),
+    "a file whose name starts like a changed one": (
+        "Bash",
+        {"command": f"{WRAPPER} show abc:src/gate.py.bak"},
+        "b\n",
         False,
     ),
     "someone else's patch": ("Bash", {"command": f"{WRAPPER} log -p"}, PATCH.replace("gate", "other"), False),
