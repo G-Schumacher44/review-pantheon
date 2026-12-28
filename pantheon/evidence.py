@@ -13,7 +13,8 @@ opened? Either of these counts, and only when the call succeeded:
   - a ``Read`` of a changed file.
 
 ``git diff --stat``, ``git log``, a denied command and a file outside the change don't count. It
-is a floor, not a measure of depth: opening one file of ten passes.
+is a floor, not a measure of depth: opening one file of ten passes. It catches an agent that didn't
+look, not one set on faking a look.
 
 The record is the JSON array of Claude Code messages that ``claude -p --output-format json
 --verbose`` prints and that claude-code-action saves as its ``execution_file``. The other
@@ -90,12 +91,6 @@ def _result_text(block: dict) -> str:
     return ""
 
 
-def _names_file(header: str, name: str) -> bool:
-    """True if a ``diff --git a/<old> b/<new>`` line is about this exact path, on either side."""
-    path = rf" (?:[a-z]/)?{re.escape(name)}"
-    return bool(re.search(rf"{path}$", header) or re.match(rf"diff --git{path} ", header))
-
-
 def _shown_files(command: str) -> list[str]:
     """The paths in a command's ``show <ref>:<path>`` arguments."""
     try:
@@ -107,12 +102,27 @@ def _shown_files(command: str) -> list[str]:
     return [word.partition(":")[2] for word in words[words.index("show") + 1 :] if ":" in word]
 
 
+_QUOTED_PAIR = re.compile(r'("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")')
+
+
+def _patched_file(header: str) -> str | None:
+    """The path in a ``diff --git a/<path> b/<path>`` line, or ``None`` if its two sides differ, as
+    in a rename. The line has no delimiter, but two equal sides split it exactly in half."""
+    pair = header.removeprefix("diff --git ")
+    quoted = _QUOTED_PAIR.fullmatch(pair)
+    middle = len(pair) // 2
+    old, new = (_unquote(side) for side in (quoted.groups() if quoted else (pair[:middle], pair[middle + 1 :])))
+    if old == new:  # diff.noprefix
+        return new
+    return new[2:] if old[1:2] == new[1:2] == "/" and old[2:] == new[2:] else None
+
+
 def _shows_patch(text: str, changed: list[str]) -> bool:
     for line in text.splitlines():
-        if line.startswith("diff --git "):
-            header = line if not line.endswith('"') else " " + _unquote(line[line.rfind(' "') + 1 :])
-            if any(_names_file(header, name) for name in changed):
-                return True
+        if line.startswith("diff --git ") and _patched_file(line) in changed:
+            return True
+        if line.startswith(("rename from ", "rename to ")) and _unquote(line.split(" ", 2)[2]) in changed:
+            return True
     return False
 
 
@@ -142,11 +152,13 @@ def opened_the_change(messages: list[dict], changed_files: list[str], repo_root:
                 if isinstance(path, str) and os.path.realpath(os.path.join(repo_root, path)) in changed_paths:
                     return True
             elif call.get("name") == "Bash":
-                command = str(args.get("command", ""))
                 text = _result_text(block)
-                if _shows_patch(text, changed):
+                shown = _shown_files(str(args.get("command", "")))
+                # `show <ref>:<path>` prints a file, whose text could itself hold a patch, so only its
+                # path counts.
+                if text.strip() and any(name in changed for name in shown):
                     return True
-                if text.strip() and any(name in changed for name in _shown_files(command)):
+                if not shown and _shows_patch(text, changed):
                     return True
     return False
 

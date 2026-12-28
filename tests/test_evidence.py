@@ -78,6 +78,13 @@ NOT_OPENED = {
         "b\n",
         False,
     ),
+    "a patch for a longer name with a space": (
+        "Bash",
+        {"command": f"{WRAPPER} show abc"},
+        "diff --git a/README.md old b/README.md old\n+x\n",
+        False,
+    ),
+    "another file that holds a patch": ("Bash", {"command": f"{WRAPPER} show abc:docs/example.md"}, PATCH, False),
     "someone else's patch": ("Bash", {"command": f"{WRAPPER} log -p"}, PATCH.replace("gate", "other"), False),
 }
 

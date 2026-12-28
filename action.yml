@@ -520,7 +520,8 @@ runs:
         case "$EXECUTION" in
           readonly)
             # Reads stay inside the checkout, plus the two pinned files the prompt points at (written
-            # below). The deny list also keeps them out of `.git`. `//` starts an absolute path.
+            # below). Claude Code also lets a session read its own saved tool output, such as a long diff.
+            # The deny list keeps them out of `.git`. `//` starts an absolute path.
             ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**)"
             ALLOWED_TOOLS="$ALLOWED_TOOLS,Read(/$RUNNER_TEMP/pantheon-rules-content.txt),Read(/$RUNNER_TEMP/pantheon-spec-content.txt)"
             ALLOWED_TOOLS="$ALLOWED_TOOLS,Bash($GIT_WRAPPER *)"

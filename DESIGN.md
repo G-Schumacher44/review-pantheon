@@ -205,7 +205,8 @@ unread. `pantheon.evidence` asks the run's own record instead.
   `--output-format json --verbose` prints. The `codex`, `gemini` and `cursor` lanes leave no such
   record, so the check is skipped there and the run says so.
 - **Honest limit.** It is a floor. Opening one changed file out of ten passes, and it says nothing
-  about how well the agent read what it opened.
+  about how well the agent read what it opened. It catches an agent that didn't look, not one set
+  on faking a look.
 
 ### Apollo's specs
 

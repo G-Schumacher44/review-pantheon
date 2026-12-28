@@ -384,7 +384,7 @@ def _extract_structured_output(envelope_text: str) -> str:
 # from here, the way it derives the schema). Left to itself, Claude Code picks by sign-in: a
 # `claude setup-token` token, the usual one in CI, gets Sonnet, and an API key gets Opus. Naming one
 # keeps a review from being weaker because of how it signed in. An alias, not a version: each Claude
-# Code release maps it to the Opus it supports. `default` hands the choice back to Claude Code.
+# Code release maps it to the Opus it supports. `default` is Claude Code's own name for its choice.
 DEFAULT_CLAUDE_MODEL = "opus"
 
 
