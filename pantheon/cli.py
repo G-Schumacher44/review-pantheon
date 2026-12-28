@@ -861,7 +861,7 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
         lines.append("`git show <ref>:path`, and `git log` to inspect the change — those two ref names are")
         lines.append("fetched specifically for this review; don't treat them as ordinary branch names.")
     else:
-        # Issue #26 P2 (Codex, PR #25 thread PRRT_kwDOTokUCs6V1lny): under readonly this process's
+        # Issue #26 P2 (review of PR #25): under readonly this process's
         # OWN cwd is `neutral_cwd` — a scratch directory with no repo content in it at all (see
         # pantheon.providers' module docstring for why: a provider CLI's own startup-time config/
         # MCP/hooks auto-discovery scans its cwd, so the repo checkout is never handed to it
