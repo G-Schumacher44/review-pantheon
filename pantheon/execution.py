@@ -440,6 +440,10 @@ def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str
     """
     if not argv:
         raise WrapperRefused("no subcommand given (expected one of: diff, show, log, status)")
+    # The agent's shell has already expanded any wildcard, so an error naming one of these arguments
+    # would list files outside the repo. Refused here, before anything repeats them.
+    if any(os.path.isabs(arg) or ".." in arg.split("/") for arg in argv):
+        raise WrapperRefused("paths are relative to the repo root: no absolute paths, no '..' folders")
 
     subcommand, *rest = argv
 
@@ -507,18 +511,25 @@ def run_readonly_wrapper(argv: Sequence[str], cwd: str | None = None) -> subproc
 # ---------------------------------------------------------------------------------------------
 
 
-def allowed_tools_for(tier: str, wrapper_path: str = "") -> str:
-    """Prints (returns) the --allowedTools value for <tier>. <wrapper_path> is ignored for
-    "trusted" (full Bash needs no wrapper). Mirrors the retired bash CLI's ``execution.sh``
-    pantheon_allowed_tools_for byte for byte (removed in #29), including its fail-safe
-    fallback: any tier that is not literally "trusted" resolves to the readonly-shaped value —
-    this function is only ever called after validate_execution() has already rejected an
-    unrecognized value, so in practice this only ever sees "readonly", but a caller that skips
-    validation still fails safe (read-only), not open.
+def allowed_tools_for(tier: str, wrapper_path: str = "", repo_root: str | None = None) -> str:
+    """The ``--allowedTools`` value for ``tier``. ``trusted`` gets full Bash and unscoped reads.
+
+    Anything else gets the readonly value, so a caller that skipped :func:`validate_execution` still
+    fails safe: the git wrapper, and reads inside ``repo_root``. One ``Read`` rule covers Read, Grep
+    and Glob. Claude Code never matches a path in a ``Grep(...)`` or ``Glob(...)`` rule, and a bare
+    ``Grep`` or ``Glob`` would allow every path, so neither is named here. An allow rule needs both
+    the path asked for and the file it resolves to inside the folder, so a symlink that leads out of
+    the repo is refused. With no ``repo_root`` there is no read rule at all.
     """
     if tier == "trusted":
         return "Read,Grep,Glob,Bash"
-    return f"Read,Grep,Glob,Bash({wrapper_path} *)"
+    bash = f"Bash({wrapper_path} *)"
+    return f"Read(/{_escape_rule_path(repo_root)}/**),{bash}" if repo_root else bash
+
+
+def _escape_rule_path(path: str) -> str:
+    """``path`` for use in a permission rule, whose paths are gitignore patterns."""
+    return re.sub(r"([\\*?\[\]])", r"\\\1", path)
 
 
 # Claude Code documents a small, built-in set of Bash commands that run WITHOUT ever consulting

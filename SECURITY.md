@@ -52,9 +52,9 @@ surfaces this repo directly controls, independent of every layer above.
 The default `execution=readonly` tier restricts Bash on exactly the two surfaces that invoke
 Claude — the CLI (`pantheon.providers`' claude lane) and the published action (`action.yml`) — via
 a `Bash(<wrapper path> *)` allowlist plus `--permission-mode dontAsk`. The codex / gemini / cursor
-lanes invoke their own CLIs, which have no equivalent tool-scoping mechanism in v1, so a best-effort
-lane carries **no tool restriction at all**; its only guard against a hostile fork PR is the same
-fail-closed verdict handling every lane gets. See DESIGN.md's "Security posture" for the
+lanes invoke their own CLIs, and review-pantheon sets **no limits on them**: what their agents can
+read or run depends on that tool and your settings for it. The CLI prints a warning before it runs one.
+Don't use them on a change from someone you don't trust. See DESIGN.md's "Security posture" for the
 exec-surface matrix — what the wrapper validates and what it rejects.
 
 ### Built-in read commands denied under `readonly`
@@ -73,18 +73,26 @@ don't control.
 - **Published action:** `Read`, `Grep` and `Glob` work inside the checkout only, except any `.git`
   folder. `Read` can also open the base-branch copies of the house rules and the governing spec, which the
   action keeps in the runner's temp folder.
-- **CLI:** the three tools can read any path your user can read, except `.git` folders. The provider
-  runs from a neutral scratch directory and the prompt hands the agent the checkout's absolute path.
+- **CLI, from 0.5.1:** `Read`, `Grep` and `Glob` work inside the repo under review only, except any
+  `.git` folder. A symlink that leads out of the repo is refused. In 0.5.0 and earlier these tools could
+  read any file your user can read.
 - **Both:** file attachments in prompts are switched off, so text in a PR is only ever text.
 
 **Under `trusted`** the path limits don't apply: full Bash can read whatever the job can, including
 the GitHub token and the model credential it runs with.
 
-On the CLI, the neutral cwd is not a read boundary. What it does buy is config isolation: a
-repo-supplied `.claude/settings.json` hook, `.mcp.json` server, or `env` block is not discovered,
-because discovery keys off the working directory. None of this eliminates a schema-valid, deceptive
-verdict from an agent that injected content has fully compromised — an accepted, documented limit,
-not an open gap. Cross-review by a second agent is the backstop there, not a guarantee.
+The limit is the repo folder, not the change under review. Files in that folder that git ignores, such
+as a local `.env`, can still be read. Review a stranger's change from a fresh clone that has none.
+
+The CLI also keeps two sets of Claude Code settings out of a `readonly` review:
+
+- **The repo's:** the provider starts in a neutral scratch directory, so a repo-supplied
+  `.claude/settings.json` hook, `.mcp.json` server, or `env` block is not discovered.
+- **Yours, from 0.5.1:** your own permission rules, extra folders, hooks and MCP servers don't apply to
+  the review. Settings managed by your organization still do.
+
+None of this eliminates a schema-valid, deceptive verdict from an agent that injected content has fully
+compromised — an accepted, documented limit, not an open gap. Cross-review by a second agent is the backstop there, not a guarantee.
 
 ## Fork pull requests
 
@@ -125,8 +133,11 @@ adopter inherits the workflow, not this repo's CI enforcement, so the prohibitio
 
 What you *can* do with a fork contribution: review it yourself (the gate is one input to a
 maintainer's judgment, not a replacement); bring the commits into the base repository as an ordinary
-same-repo PR, which is gated normally (a deliberate act of vouching, not a bypass); or run the CLI
-locally against the fork PR, under `readonly`, from a checkout you control.
+same-repo PR, which is gated normally (a deliberate act of vouching, not a bypass); or, with 0.5.1 or
+later, run the CLI against it with the `claude` lane, under `readonly`, from a fresh clone with no
+secrets in it. Read the diff yourself first. **Don't run 0.5.0 or earlier, `execution=trusted`, or the
+`codex`, `gemini` or `cursor` lanes on a stranger's PR.** A local review also runs with your own GitHub
+sign-in and posts its result on the PR, where the author can read it.
 
 > A repo whose `.github/workflows/review.yml` predates issue #36's install rework reports fork PRs
 > as *skipped* rather than *success*, and may have stale required-check contexts. Migration steps

@@ -412,7 +412,7 @@ def default_allowed_tools(repo_root: str | None = None) -> str:
     candidate = execution.resolve_console_script(_WRAPPER_SCRIPT_NAME)
     repo_root_suffix = f" --repo-root {shlex.quote(repo_root)}" if repo_root else ""
     if candidate is not None:
-        return f"Read,Grep,Glob,Bash({candidate} wrapper{repo_root_suffix} *)"
+        return execution.allowed_tools_for("readonly", f"{candidate} wrapper{repo_root_suffix}", repo_root)
     print(
         f"pantheon: warning: the '{_WRAPPER_SCRIPT_NAME}' console script is not installed "
         "(checked alongside sys.executable and the per-user scripts directory) — falling back "
@@ -422,7 +422,22 @@ def default_allowed_tools(repo_root: str | None = None) -> str:
         file=sys.stderr,
     )
     fallback_cmd = f"{sys.executable} -m pantheon.execution wrapper{repo_root_suffix}"
-    return f"Read,Grep,Glob,Bash({fallback_cmd} *)"
+    return execution.allowed_tools_for("readonly", fallback_cmd, repo_root)
+
+
+# Sent with the readonly deny list. The allowlist only adds to what the operator's own Claude Code
+# settings already allow, so without these a review inherits every rule, extra folder, hook and MCP
+# server set up for everyday use.
+#   --tools            the four tools a review uses. Naming Grep and Glob here is also what turns them on.
+#   --setting-sources  "" loads no user, project or local settings. Managed settings still apply.
+#   --strict-mcp-config  no MCP servers.
+_READONLY_ISOLATION_FLAGS: tuple[str, ...] = (
+    "--tools",
+    "Bash,Read,Grep,Glob",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+)
 
 
 def default_disallowed_tools() -> str:
@@ -1009,7 +1024,7 @@ def _claude(
         deny_tools = default_disallowed_tools()
     argv = [claude_bin, "-p", prompt, "--allowedTools", tools]
     if deny_tools:
-        argv += ["--disallowedTools", deny_tools]
+        argv += ["--disallowedTools", deny_tools, *_READONLY_ISOLATION_FLAGS]
     argv += ["--permission-mode", "dontAsk"]
     argv += ["--model", model or DEFAULT_CLAUDE_MODEL]
     # --verbose makes `--output-format json` print every message of the run instead of only the
