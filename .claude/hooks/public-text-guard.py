@@ -293,7 +293,7 @@ def load_terms(cwd):
     top = (git(cwd, "rev-parse", "--show-toplevel") or "").strip() if cwd else ""
     if top:
         listed = read_file(os.path.join(top, ".public-text-allow")) or ""
-        allowed += [s.strip() for s in listed.splitlines() if s.strip() and not s.startswith("#")]
+        allowed += [s.strip() for s in listed.splitlines() if s.strip() and not s.strip().startswith("#")]
     return Terms(words, allowed, *account_repos(cwd))
 
 
@@ -1081,8 +1081,8 @@ def git_push(args, cwd, state, moved=False):
             continue
         if src:
             # A branch or tag made earlier in this same command doesn't exist yet: read what it starts from.
-            start = state.refs.get(re.sub("^refs/(?:heads|tags)/", "", src), state.head)
-            heads.append(state.head if src == "HEAD" else start if cwd and not resolves(cwd, src) else src)
+            made = state.refs.get(re.sub("^refs/(?:heads|tags)/", "", src))
+            heads.append(state.head if src == "HEAD" else made or (state.head if cwd and not resolves(cwd, src) else src))
             post.add("the branch or tag name", (dst or src).replace("refs/heads/", "").replace("refs/tags/", ""))
     if names & {"--all", "--branches", "--mirror"}:
         heads.append("--branches")
@@ -1247,8 +1247,9 @@ def new_repo(given, rest, state):
         post.add_word("the name", w)
     for f in ("-d", "--description", "-h", "--homepage"):
         post.add_word("the description", given.get(f))
-    if "--push" in given and cwd:
-        post.unpushed([state.head], already_out(remotes(cwd), None), state)
+    if "--push" in given and cwd:                                   # from a bare repository, all branches and tags go
+        bare = (git(cwd, "rev-parse", "--is-bare-repository") or "").strip() == "true"
+        post.unpushed(["--branches", "--tags"] if bare else [state.head], already_out(remotes(cwd), None), state)
     elif "--push" in given:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     state.found.append(post)
@@ -1474,7 +1475,7 @@ def added_lines(cwd, args):
         big = next((f for f, text in texts if text is None), None)
         if big:
             raise Unread(f"{big} is over {MAX_FILE // 1_000_000} MB")
-        return texts, []
+        return texts + [("a file's name", "\n".join(files))] * bool(files), []
     messages, lines, spots, size, name, number, plus = [], [], [], 0, "", 0, "+"
     renamed = None
     for k, chunk in enumerate((out or "").split("\0")):
