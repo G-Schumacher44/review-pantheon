@@ -645,8 +645,9 @@ history, not here — a contract describes what's true now, not how it got that 
     on the upstream action's own native protection.
 
     This repository's own base branch carries one such hook, `.claude/hooks/public-text-guard.py`.
-    So during its own reviews that hook runs on the reviewer's tool calls. It only reads: it calls
-    `git` and `gh` to see what a command would publish, and stops text with private details.
+    So during its own reviews that hook runs on the reviewer's tool calls. It changes nothing in
+    the checkout. When a command would publish something, it asks `git` and GitHub what and where,
+    stops text with private details, and keeps repository names and visibility in `~/.cache`.
 
     Fixtures (`tests/test-action-refs.sh`): `--bare` asserted ABSENT; no step named "Scrub Claude
     auto-discovery surface" exists — and, checked more broadly than just that one step name, the
