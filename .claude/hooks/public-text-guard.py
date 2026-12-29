@@ -339,6 +339,7 @@ class State:
         self.cwd, self.vars, self.files = cwd, dict(variables or {}), {}
         self.level, self.stack, self.staged, self.found = level, [], [], []
         self.branch = None      # a branch made in this command
+        self.refs = {}          # branches and tags made in this command, and what each one starts from
         self.head = "HEAD"      # what this command has checked out by now
         # Shared with scripts it runs. changed: a command that may have changed files in ways that can't be read.
         # unseen: a commit was made after that, so a push in the same command would send something unchecked.
@@ -653,6 +654,7 @@ class Post:
         self.action, self.slug, self.cwd, self.leaves = action, slug, cwd, leaves
         self.texts, self.unread, self.diffs = [], [], []
         self.files = []         # (name, new text) of files that the same command writes and commits
+        self.opens = False      # makes a private repository public
         self.unseen = False     # would send a commit whose files can't be read before the command runs
         self.notes = []         # what wasn't checked, when that is only worth a warning
         self.nested = False     # found inside a script: text it builds as it runs is only a warning
@@ -892,12 +894,14 @@ def file_or_stdin(w, cmd, state):
 # git ---------------------------------------------------------------------------------------------
 
 def git_command(cmd, args, state):
-    cwd, i = state.cwd, 0
+    cwd, i, moved = state.cwd, 0, False
     while i < len(args) and args[i].text.startswith("-"):
         t = args[i].text
         if t == "-C" and i + 1 < len(args):
             path = os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(args[i + 1].text)))
             cwd = path if os.path.isdir(path) and not args[i + 1].unknown else None
+        elif t == "-c" and i + 1 < len(args):                       # settings for this command only: where does it push?
+            moved |= bool(re.match(r"(?:remote|url|push|branch)\.", args[i + 1].text, re.I)) or args[i + 1].unknown
         i += 2 if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
     if i >= len(args):
         return
@@ -920,10 +924,14 @@ def git_command(cmd, args, state):
             or sub in ("rebase", "pull") and cwd and brings_local(args, cwd) \
             or sub == "branch" and {"-f", "--force"} & {a.text for a in args}:
         state.run["unseen"] = True
+    if sub in ("branch", "tag") and cwd:
+        flags, rest = options(args, {"-m", "-F", "-u", "--message", "--file", "--local-user", "--set-upstream-to"})
+        if rest and not {f for f, _ in flags} & {"-d", "-D", "--delete", "-l", "--list"}:
+            state.refs[rest[0].text] = rest[1].text if len(rest) > 1 else state.head
     if sub in ("commit", "tag", "merge", "notes"):
         git_message(cmd, sub, args, cwd, state)
     elif sub == "push":
-        git_push(args, cwd, state)
+        git_push(args, cwd, state, moved)
 
 
 def resolves(cwd, ref):
@@ -1012,7 +1020,7 @@ def already_out(rem, slug):
     return out
 
 
-def git_push(args, cwd, state):
+def git_push(args, cwd, state, moved=False):
     flags, rest = options(args, {"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
     names = {f for f, _ in flags}
     if names & {"--delete", "-d", "--dry-run", "-n"}:
@@ -1029,7 +1037,7 @@ def git_push(args, cwd, state):
     url = (git(cwd, "remote", "get-url", "--push", remote) or "").strip() if remote in rem else remote
     if url and "github.com" not in url and (os.path.isdir(url) or url.startswith(("/", ".", "file:"))):
         return                                                      # a folder on this computer
-    post = Post("push", slug_of(url), cwd)
+    post = Post("push", "?" if moved else slug_of(url), cwd)        # "?": it can go anywhere, so it is treated as public
     refs, heads = [r.text.lstrip("+") for r in rest[1:]], []
     if not refs and cwd:                                            # what git's settings push when no branch is named
         refs = [r.lstrip("+") for r in (git(cwd, "config", "--get-all", f"remote.{remote}.push") or "").split()]
@@ -1048,13 +1056,15 @@ def git_push(args, cwd, state):
         if r == "tag":                                              # `git push origin tag v1`
             continue
         if src:
-            # A branch or tag made earlier in this same command doesn't exist yet, and starts from HEAD.
-            heads.append(state.head if src == "HEAD" or cwd and not resolves(cwd, src) else src)
+            # A branch or tag made earlier in this same command doesn't exist yet: read what it starts from.
+            start = state.refs.get(re.sub("^refs/(?:heads|tags)/", "", src), state.head)
+            heads.append(state.head if src == "HEAD" else start if cwd and not resolves(cwd, src) else src)
             post.add("the branch or tag name", (dst or src).replace("refs/heads/", "").replace("refs/tags/", ""))
     if names & {"--all", "--branches", "--mirror"}:
         heads.append("--branches")
     if names & {"--tags", "--mirror"}:
         heads.append("--tags")
+        heads += ["--all"] if "--mirror" in names else []           # notes and everything else
     elif "--follow-tags" in names and cwd:                          # only annotated tags on the commits being pushed
         post.diffs += [["for-each-ref", f"--merged={h}", "--format=%(if:equals=tag)%(objecttype)%(then)%00tag %(refname:short)"
                         "%0a%(refname:short) %(contents)%00%(end)", "refs/tags"] for h in heads or [state.head] if h[:2] != "--"]
@@ -1067,7 +1077,7 @@ def git_push(args, cwd, state):
     else:
         post.unpushed(heads or [state.head], already_out(rem, post.slug), state)
         for h in heads:                                             # an annotated tag has a message of its own
-            if h != "--branches":
+            if h not in ("--branches", "--all"):
                 post.diffs.append(["for-each-ref", "--format=%00tag %(refname:short)%0a%(contents)%00",
                                    "refs/tags" if h == "--tags" else f"refs/tags/{h.replace('refs/tags/', '')}"])
     state.found.append(post)
@@ -1119,7 +1129,7 @@ def gh_command(cmd, args, local, state):
     elif group in ("release", "gist") and verb != "edit":
         takes = takes - {"-p", "-d"} if group == "release" else takes - {"-p"}
     elif group == "repo":
-        takes = takes | {"-s", "--source", "--remote", "-h", "-g", "--gitignore", "--license", "--team"}
+        takes = takes | {"-s", "--source", "--remote", "-h", "-g", "--gitignore", "--license", "--team", "--visibility"}
     flags, rest = options(args[2:], takes)
     slug, texts = env_repo, []
     for flag, w in flags:
@@ -1161,6 +1171,9 @@ def gh_command(cmd, args, local, state):
             post.add(where, got)
     if group == "pr" and verb in ("create", "new"):
         pr_commits(post, flags, state)
+    if group == "repo" and any(f == "--visibility" and w and w.text.lower() != "private" and w.text.lower() != "internal"
+                               for f, w in flags):
+        post.opens = True
     state.found.append(post)
 
 
@@ -1264,6 +1277,29 @@ def api_slug(endpoint, env_repo, state):
     return "gist" if path.startswith("gists") else None
 
 
+NODE = "... on {} {{ repository {{ nameWithOwner }} }}"
+NODE_QUERY = "query($id: ID!) { node(id: $id) { ... on Repository { nameWithOwner } " + " ".join(NODE.format(k) for k in (
+    "PullRequest", "Issue", "IssueComment", "PullRequestReview", "PullRequestReviewComment", "PullRequestReviewThread",
+    "Discussion", "Release")) + " } }"
+
+
+def node_slug(text):
+    """The repository that a GraphQL id in the request belongs to. It needn't be the one in this folder."""
+    m = re.search(r"\b(?:R|PR|I|IC|PRR|PRRC|PRRT|D|RE)_[\w-]{8,}", text)
+    if not m:
+        return None
+    key = "id:" + m.group(0)
+    known = cache_read().get(key)
+    if known:
+        return known[0]
+    got = (run(["gh", "api", "graphql", "-f", "query=" + NODE_QUERY, "-f", "id=" + m.group(0),
+                "--jq", ".data.node | .nameWithOwner // .repository.nameWithOwner // empty"], timeout=8) or "").strip()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", got):
+        return None
+    cache_write({key: got})
+    return got
+
+
 def gh_api(cmd, args, env_repo, state):
     fields = {"-f", "--raw-field", "-F", "--field"}
     flags, rest = options(args, fields | {"-X", "--method", "--input", "-H", "--header", "-q", "--jq", "-t",
@@ -1295,8 +1331,10 @@ def gh_api(cmd, args, env_repo, state):
                 post.add(f"'{key}'", text)
             if w.unknown and needed:
                 post.unread.append(f"'{key}'")
-    if endpoint.text.lstrip("/").startswith("graphql") and not any("mutation" in t for _, t in post.texts):
-        return
+    if endpoint.text.lstrip("/").startswith("graphql"):
+        if not any("mutation" in t for _, t in post.texts):
+            return
+        post.slug = node_slug(" ".join(t for _, t in post.texts)) or post.slug
     state.found.append(post)
 
 
@@ -1413,6 +1451,9 @@ def judge(posts):
                 continue                                            # a commit in a folder with no GitHub remote
             post.notes.append("couldn't tell which folder this runs in, so only the message was checked")
         public = seen == "public" or (seen == "unknown" and post.leaves)
+        if post.opens:
+            stop.append(f"{post.action}: it makes {post.slug or 'the repository'} public, with its whole history, and this check "
+                        "only reads new text. Ask the user first, and leave this step to them")
         terms = load_terms(post.cwd) if seen != "private" else Terms()
         found = [f for where, text in post.texts for f in scan(text, terms, where)]
         if seen != "private" and post.cwd:
