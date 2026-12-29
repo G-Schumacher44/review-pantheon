@@ -65,6 +65,17 @@ docker build -f Dockerfile.smoke -t review-pantheon-smoke .
 docker run --rm review-pantheon-smoke
 ```
 
+## Using Claude Code
+
+If you use Claude Code here, `.claude/` adds a check. It stops a commit, push or post that would
+put a private detail in this public repository: a path on your computer, a key, a link to a Claude
+session, or the name of one of your private repositories. It runs on your computer. To know those
+names, it asks GitHub through your own `gh` sign-in and keeps them in `~/.cache` for a day.
+
+To let through text that is fine here, add that exact text on its own line in `.public-text-allow`
+at the root of the repo. The files in `.claude/` are copies, so please open an issue instead of
+editing them.
+
 ## Design constraints
 
 `DESIGN.md` is the contract, not a suggestion — read it before changing anything under `agents/`,

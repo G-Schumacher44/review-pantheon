@@ -1,0 +1,3 @@
+# Made-up paths in the comment-rendering tests. The hook in .claude/ skips text that matches a line here.
+/Users/realmaintainer/dev/review-pantheon
+/Users/mal
