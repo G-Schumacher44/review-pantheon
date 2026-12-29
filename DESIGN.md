@@ -653,6 +653,12 @@ history, not here — a contract describes what's true now, not how it got that 
     `.claude/settings.local.json` that the base branch has committed is still read. The reviewers don't
     get the repo's `CLAUDE.md` either, the same as on the CLI: house rules belong in `REVIEW_RULES.md`.
 
+    Under `trusted` the repo's settings do load. This repository's own `.claude/settings.json` turns on
+    one hook, `.claude/hooks/public-text-guard.py`, so its `trusted` self-check runs that hook on the
+    reviewer's tool calls, and its `readonly` review doesn't. The hook changes nothing in the checkout.
+    When a command would publish something, it asks `git` and GitHub what and where, stops text with
+    private details, and keeps repository names and visibility in `~/.cache`.
+
     Fixtures (`tests/test-action-refs.sh`): `--bare` asserted ABSENT; no step named "Scrub Claude
     auto-discovery surface" exists — and, checked more broadly than just that one step name, the
     file contains no LIVE (non-comment) recursive `rm` targeting `.mcp.json`/`.claude`/`CLAUDE.md`

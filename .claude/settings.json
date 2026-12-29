@@ -1,0 +1,19 @@
+{
+  "attribution": {
+    "sessionUrl": false
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|mcp__.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/public-text-guard.py",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
+  }
+}
