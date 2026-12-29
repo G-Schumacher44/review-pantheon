@@ -1,6 +1,8 @@
 # review-pantheon gate config — copy to gate.conf at your repo root and edit.
 # Simple key=value, one per line. Blank lines and lines starting with # are ignored.
 # Every key is optional; the runner falls back to the defaults shown here.
+# No spaces around "=" and no leading spaces. Lines that don't match key=value, and unknown keys, are
+# ignored without a warning. A comment needs its own line: text after a value becomes part of it.
 
 # Provider lane — claude, codex, gemini, or cursor.
 provider=claude
@@ -26,7 +28,7 @@ agents=artemis apollo
 
 # Tool-execution tier for the underlying `claude` invocation: "readonly" (the default) scopes
 # Bash to a read-only git allowlist (diff/show/log/status) so reviewing a hostile fork's diff
-# never grants an agent arbitrary command execution. "trusted" restores full Bash — reserve it
-# for own-repo/trusted-author use only, NEVER for reviewing a fork PR you don't control. See
+# never grants an agent arbitrary command execution. "trusted" restores full Bash, but not from
+# here: from 0.5.2 it only prints a reminder, and each run needs `--execution trusted` typed. See
 # DESIGN.md's "Security posture".
 execution=readonly

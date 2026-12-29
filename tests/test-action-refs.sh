@@ -3,9 +3,8 @@
 # references under `${{ github.action_path }}/...` actually exists in this repo, and that the
 # `spec_file` input (spec-aware Apollo) is declared and wired ONLY into apollo's build-prompt
 # step, not the other four agents'. All of that is things that would otherwise only surface at
-# real-workflow-run time — action.yml can't be integration-tested until this repo is public (see
-# DESIGN.md's "Published action" section) — this is the mechanical half of that verification that
-# CAN run in CI today.
+# real-workflow-run time. This is the mechanical half of that verification; CI's live self-test is
+# the other half (see DESIGN.md's "Published action" section), and it needs the token secret.
 #
 # Retargeted by issue #36: this file used to ALSO cross-check action.yml against the vendored
 # action/review.yml (a claude-code-action SHA-pin sync check, a --bare/scrub-step regression pair

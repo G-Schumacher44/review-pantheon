@@ -1,6 +1,6 @@
 """pantheon.verdict — the verdict-extraction-and-decision path.
 
-This is the ONE Python implementation of the rule DESIGN.md's "Two runtimes, one rule" section
+This is the ONE Python implementation of the rule DESIGN.md's "Verdict contract" section
 describes. It absorbed the standalone ``action/decide_verdict.py`` script's logic byte-for-byte
 (same decision order, same fields, same fail-closed posture) — "byte-identical DECISIONS are the
 requirement now." The switchover is complete: ``action.yml``'s "Decide verdict" steps invoke this
@@ -79,7 +79,7 @@ TYPE_STRICT_REASON = (
 def extract_last_json(raw: str) -> str:
     """Parse-anchored suffix scan — identical algorithm to the retired bash CLI's verdict.sh's
     extract_last_json/_pantheon_single_json and action/decide_verdict.py's extract_last_json,
-    kept in sync by contract (DESIGN.md's "Two runtimes, one rule").
+    kept in sync by contract (DESIGN.md's "Verdict contract").
 
     Scan every ``{`` character in ``raw`` from the END backward; the first (rightmost) one whose
     suffix — that character straight through EOF — parses as a single, complete JSON document

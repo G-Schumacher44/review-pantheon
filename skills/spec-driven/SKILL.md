@@ -48,7 +48,7 @@ When a finding reveals a bug *class* — the same defect shape reachable more th
 one-off — fix the underlying shape once rather than patching only the reported instance and
 leaving siblings live. This repo's own security posture is a worked example: a base-pinning gap
 was found, fixed as a class across every call site it applied to, and the sweep documented as
-such (`DESIGN.md`'s "the class this is one instance of") — not patched once and left for the next
+such (`DESIGN.md`'s "The general rule" in "Security posture") — not patched once and left for the next
 reviewer to rediscover the second and third instance.
 
 ## Provenance rules for gate-read files

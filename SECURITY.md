@@ -25,8 +25,11 @@ surfaces this repo directly controls, independent of every layer above.
 - **GitHub permissions are the outer bound — as shipped, not as enforced by `action.yml` itself.**
   Both documented consumer stubs — `examples/review-gate.yml` (Way C) and `install.sh`'s generated
   `.github/workflows/review.yml` (Way A) — set `contents: read` and `pull-requests: write`: no
-  write access to code, branches, releases, or repo settings, only posting one PR comment. This is
-  not a hard ceiling the published action enforces, though — a composite action can't declare its
+  write access to code, branches, releases, or repo settings. The action itself posts one PR comment
+  per run, but the token allows more: a compromised run could edit or close pull requests, edit or
+  delete comments, change labels, and submit or dismiss reviews. Keep the repository setting "Allow
+  GitHub Actions to create and approve pull requests" off. This is not a hard ceiling the published
+  action enforces, though — a composite action can't declare its
   own `permissions:` block (`action.yml`'s header comment states this); it inherits whatever the
   calling workflow grants. A consumer who wires this action into a job with broader permissions
   (e.g. `contents: write`) hands a compromised run that broader reach. Use the documented
@@ -36,7 +39,11 @@ surfaces this repo directly controls, independent of every layer above.
   (`bbf0250c9672175517039bce8e01e0ec1dfc7b23`, v1.0.298), not a floating tag — every consumer
   inherits that pin. Way A adds a second pin on top: its generated stub references
   `G-Schumacher44/review-pantheon` by a full commit SHA, not the floating `v1` tag Way C uses.
-  Re-pinning either is an explicit, auditable edit, never a silent change under a consumer.
+  Re-pinning is an explicit commit in this repo. If you call `@v1`, you pick it up when the tag
+  moves, with no change on your side. Pin a full SHA to avoid that.
+- **The job's GitHub token is on the runner while a review runs.** `claude-code-action` needs it, so
+  `persist-credentials: false` on the checkout step doesn't keep it away. What limits it is the
+  `permissions:` block above, the `readonly` tier and the redaction below.
 - **A credential the model echoes back is redacted before it can reach the posted comment — but
   only literal or shape-matched forms.** `pantheon.render`'s redaction chokepoint strips any
   literal credential value the render process's env holds (including the reviewer's forwarded
@@ -53,46 +60,70 @@ The default `execution=readonly` tier restricts Bash on exactly the two surfaces
 Claude — the CLI (`pantheon.providers`' claude lane) and the published action (`action.yml`) — via
 a `Bash(<wrapper path> *)` allowlist plus `--permission-mode dontAsk`. The codex / gemini / cursor
 lanes invoke their own CLIs, and review-pantheon sets **no limits on them**: what their agents can
-read or run depends on that tool and your settings for it. The CLI prints a warning before it runs one.
-Don't use them on a change from someone you don't trust. See DESIGN.md's "Security posture" for the
-exec-surface matrix — what the wrapper validates and what it rejects.
+read or run depends on that tool and your settings for it. From 0.5.2 the CLI runs one only when you type
+`--execution trusted`, and `gate.conf` can't turn `trusted` on for you. Don't use them on a change from
+someone you don't trust. See DESIGN.md's "Security posture" for the exec-surface matrix — what the wrapper validates and what it rejects.
 
 ### Built-in read commands denied under `readonly`
 
-Claude Code auto-approves a built-in set of read commands before `--allowedTools` is consulted, in
-every permission mode: `ls`, `cat`, `echo`, `pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`,
-`diff`, `stat`, `du`, `cd`, and `git`. Under `readonly` those are denied explicitly, so each is
-forced back through the allowlist and fails closed; `git` is denied deliberately, routing every git
-read through the wrapper (invoked by its own absolute path, never a bareword) instead. `trusted`
-emits no deny list — full Bash is that tier's explicit opt-in, for reviewing your own repo's PRs
-from your own checkout (this repo's own CI uses it exactly that way) and never for a fork PR you
-don't control.
+Under `readonly` a review runs one command: the git wrapper. From 0.5.2 two things enforce that.
+
+- **A hook checks every command first.** It refuses all but a single plain call of the wrapper, and it
+  refuses that too if the hook itself can't run.
+- **A deny list backs it up.** Claude Code approves some read commands by itself, before `--allowedTools` is
+  consulted, in every permission mode. These are denied by name: `ls`, `cat`, `echo`, `pwd`, `head`, `tail`,
+  `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, `git`, `ps`, `pgrep`,
+  `docker`, `realpath`, `readlink`, `basename`, `dirname`, `test`, `[`, `[[`, `id`, `groups`, `hostname`,
+  `tree`. `git` is on it so that every git read goes through the wrapper, which is invoked by its own
+  absolute path, never a bareword.
+
+If your organization's managed settings switch hooks off, only the deny list applies, and it covers the
+commands named here and no others. `trusted` has neither — full Bash is that tier's explicit opt-in, for
+reviewing your own repo's PRs from your own checkout (this repo's own CI uses it exactly that way) and
+never for a fork PR you don't control.
 
 ### What the reviewers can read under `readonly`
 
 - **Published action:** `Read`, `Grep` and `Glob` work inside the checkout only, except any `.git`
   folder. `Read` can also open the base-branch copies of the house rules and the governing spec, which the
   action keeps in the runner's temp folder.
-- **CLI, from 0.5.1:** `Read`, `Grep` and `Glob` work inside the repo under review only, except any
-  `.git` folder. A symlink that leads out of the repo is refused. In 0.5.0 and earlier these tools could
-  read any file your user can read.
+- **CLI, from 0.5.2:** `Read`, `Grep` and `Glob` work on a copy of the tracked files as of the reviewed
+  commit. Files that git ignores or doesn't track, such as a local `.env`, aren't in it. Earlier versions gave
+  them wider access.
 - **Both:** file attachments in prompts are switched off, so text in a PR is only ever text.
 
 **Under `trusted`** the path limits don't apply: full Bash can read whatever the job can, including
 the GitHub token and the model credential it runs with.
 
-The limit is the repo folder, not the change under review. Files in that folder that git ignores, such
-as a local `.env`, can still be read. Review a stranger's change from a fresh clone that has none.
+The git wrapper reads the repo's history: a secret that was ever committed can be read, on any branch you
+have fetched. It refuses the index and stashes by name. It can list the names of untracked files, never their
+contents.
 
-The CLI also keeps two sets of Claude Code settings out of a `readonly` review:
+Two sets of Claude Code settings stay out of a `readonly` review. Settings managed by your organization
+still apply.
 
-- **The repo's:** the provider starts in a neutral scratch directory, so a repo-supplied
-  `.claude/settings.json` hook, `.mcp.json` server, or `env` block is not discovered.
-- **Yours, from 0.5.1:** your own permission rules, extra folders, hooks and MCP servers don't apply to
-  the review. Settings managed by your organization still do.
+- **The repo's:** on the CLI, the provider starts in a neutral scratch directory, so a repo-supplied
+  `.claude/settings.json` hook, `.mcp.json` server, or `env` block is not discovered. The action, from
+  0.5.2, loads only a `.claude/settings.local.json` that the base branch has committed, and stops if a
+  branch reviewed without a pull request has one.
+- **Yours, or the runner's user's:** permission rules, extra folders, hooks and MCP servers don't apply to
+  the review. On the CLI from 0.5.1, on the action from 0.5.2.
 
 None of this eliminates a schema-valid, deceptive verdict from an agent that injected content has fully
 compromised — an accepted, documented limit, not an open gap. Cross-review by a second agent is the backstop there, not a guarantee.
+
+### Reviewers inside your editor
+
+From 0.5.2, `install.sh --claude`, `--cursor`, `--codex` and `--gemini` install entries that run
+`pantheon`, so these limits apply there too. Reviewers installed by earlier releases don't have them.
+**Re-run `install.sh` with the same flags to replace them**, `--user` included, and delete any file it lists
+as left unchanged.
+
+## Pull requests from the same repository
+
+A pull request from a branch of the same repository can change its own workflow file, including the
+one that runs this gate. GitHub also counts a skipped job as passing for a required check. So protect
+`.github/workflows/` with CODEOWNERS and required review.
 
 ## Fork pull requests
 
@@ -120,8 +151,8 @@ content a live credential and a write-scoped token. **Every other control in thi
 the trigger** — base-pinned personas and decider, the read-only git wrapper, the argv allowlist, the
 neutral provider cwd — and none of them can compensate for that choice. It is a one-word change that
 silently voids the entire threat model, and it is enforced mechanically here:
-`tests/check_action_expressions.py` fails the build if `pull_request_target` appears in either Action
-surface or any `.github/workflows/*.yml`. Note that `install.sh` does not vendor that guard — an
+`tests/check_action_expressions.py` fails the build if `pull_request_target` appears in `action.yml`
+or any `.github/workflows/*.yml`. Note that `install.sh` does not vendor that guard — an
 adopter inherits the workflow, not this repo's CI enforcement, so the prohibition is yours to keep.
 
 - **Neither maintainer approval nor a `workflow_run` two-stage pattern restores gating.** Approving
@@ -133,11 +164,16 @@ adopter inherits the workflow, not this repo's CI enforcement, so the prohibitio
 
 What you *can* do with a fork contribution: review it yourself (the gate is one input to a
 maintainer's judgment, not a replacement); bring the commits into the base repository as an ordinary
-same-repo PR, which is gated normally (a deliberate act of vouching, not a bypass); or, with 0.5.1 or
-later, run the CLI against it with the `claude` lane, under `readonly`, from a fresh clone with no
-secrets in it. Read the diff yourself first. **Don't run 0.5.0 or earlier, `execution=trusted`, or the
-`codex`, `gemini` or `cursor` lanes on a stranger's PR.** A local review also runs with your own GitHub
+same-repo PR, which is gated normally (a deliberate act of vouching, not a bypass); or, with 0.5.2 or
+later, run the CLI against it with the `claude` lane, under `readonly`. Read the diff yourself first.
+**Don't run an earlier version, `--execution trusted`, or the `codex`, `gemini` or `cursor` lanes on a
+stranger's PR.** A local review also runs with your own GitHub
 sign-in and posts its result on the PR, where the author can read it.
+
+**Pull requests opened by bots aren't reviewed either, and their check fails.** GitHub gives
+Dependabot runs no Actions secrets, so the auth step exits 1. `claude-code-action` refuses other bot
+actors, and this action has no input to allow them, so the result is `UNVERIFIED`. See
+[docs/SETUP.md](docs/SETUP.md#troubleshooting) for how to exclude them.
 
 > A repo whose `.github/workflows/review.yml` predates issue #36's install rework reports fork PRs
 > as *skipped* rather than *success*, and may have stale required-check contexts. Migration steps

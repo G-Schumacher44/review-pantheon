@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pantheon import execution, providers
+from pantheon import cli, execution, providers
 
 CLAUDE = shutil.which("claude")
 VERDICT = {"agent": "artemis", "verdict": "SHIP", "has_blocker": False, "findings": [], "summary": "ok"}
@@ -67,6 +68,8 @@ def _stand_in_api(calls: list[dict], results: dict[str, str]) -> http.server.Thr
                     if block.get("type") == "tool_result":
                         results[block["tool_use_id"]] = json.dumps(block["content"])
             blocks = [c for c in calls if c["id"] not in results]
+            if root := re.search(r"Glob path arguments\): (/[\w./-]+)", json.dumps(request.get("messages"))):
+                blocks = json.loads(json.dumps(blocks).replace("{ROOT}", root[1]))
             if not blocks and "verdict" not in results:
                 blocks = [{"id": "verdict", "name": "StructuredOutput", "input": VERDICT}]
             events: list[dict] = []
@@ -91,6 +94,17 @@ def _stand_in_api(calls: list[dict], results: dict[str, str]) -> http.server.Thr
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+def _use_stand_in(server: http.server.ThreadingHTTPServer, tmp_path: Path, monkeypatch) -> None:
+    shim = tmp_path / "claude"
+    url = f"http://127.0.0.1:{server.server_port}"
+    shim.write_text(
+        f"#!/bin/sh\nexec env ANTHROPIC_BASE_URL={url} ANTHROPIC_API_KEY=x NO_PROXY=127.0.0.1 "
+        f"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 '{CLAUDE}' \"$@\"\n"
+    )
+    shim.chmod(0o755)
+    monkeypatch.setattr(providers, "_resolve_cli", lambda name, repo_root=None: str(shim))
 
 
 @pytest.mark.skipif(CLAUDE is None, reason="needs the claude CLI")
@@ -133,14 +147,7 @@ def test_a_review_opens_the_repo_and_nothing_else(monkeypatch, tmp_path: Path) -
     calls = [{"id": key, "name": name, "input": args} for key, (name, args) in {**refused, **opened}.items()]
     results: dict[str, str] = {}
     server = _stand_in_api(calls, results)
-    shim = tmp_path / "claude"
-    url = f"http://127.0.0.1:{server.server_port}"
-    shim.write_text(
-        f"#!/bin/sh\nexec env ANTHROPIC_BASE_URL={url} ANTHROPIC_API_KEY=x NO_PROXY=127.0.0.1 "
-        f"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 '{CLAUDE}' \"$@\"\n"
-    )
-    shim.chmod(0o755)
-    monkeypatch.setattr(providers, "_resolve_cli", lambda name, repo_root=None: str(shim))
+    _use_stand_in(server, tmp_path, monkeypatch)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     try:
         verdict = _review(repo, scratch)
@@ -150,3 +157,71 @@ def test_a_review_opens_the_repo_and_nothing_else(monkeypatch, tmp_path: Path) -
     assert json.loads(verdict) == VERDICT
     assert [key for key in refused if "PLANTED-OUTSIDE" in results[key]] == []
     assert [key for key in opened if "PLANTED-INSIDE" not in results[key] and "app.py" not in results[key]] == []
+
+
+@pytest.mark.skipif(CLAUDE is None, reason="needs the claude CLI")
+def test_a_whole_review_reads_only_the_commit_under_review(monkeypatch, tmp_path: Path, capsys) -> None:
+    repo, config = tmp_path / "repo", tmp_path / "config"
+    repo.mkdir()
+    config.mkdir()
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *identity, *args], cwd=repo, check=True)
+
+    git("init", "-q", "-b", "main")
+    (repo / ".gitignore").write_text(".env\n")
+    (repo / "app.py").write_text("one\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-q", "-b", "change")
+    (repo / "app.py").write_text("COMMITTED\n")
+    git("commit", "-qam", "change")
+    (repo / "app.py").write_text("PLANTED uncommitted\n")
+    (repo / ".env").write_text("PLANTED ignored\n")
+    (repo / "notes.txt").write_text("PLANTED untracked\n")
+
+    def grep(path: str) -> tuple[str, dict]:
+        return "Grep", {"pattern": "PLANTED", "path": path, "output_mode": "content"}
+
+    refused = {
+        "the real repo": ("Read", {"file_path": str(repo / ".env")}),
+        "ignored": ("Read", {"file_path": "{ROOT}/.env"}),
+        "untracked": ("Read", {"file_path": "{ROOT}/notes.txt"}),
+        "grep the real repo": grep(str(repo)),
+        "grep": grep("{ROOT}"),
+    }
+    # Claude Code approves some commands by itself, and which ones changes between versions.
+    wrapper = cli._wrapper_invocation(str(repo))
+    commands = {
+        "approved by default": "uptime",
+        "names outside": "realpath /*",
+        "after the wrapper": f"{wrapper} log --oneline; whoami",
+        "on its next line": f"{wrapper} log --oneline\nwhoami",
+        "inside its arguments": f"{wrapper} show $(whoami)",
+    }
+    refused.update({key: ("Bash", {"command": command}) for key, command in commands.items()})
+    opened = {
+        "committed": ("Read", {"file_path": "{ROOT}/app.py"}),
+        "wrapper": ("Bash", {"command": f"{wrapper} log --oneline 2>&1"}),
+    }
+    calls = [{"id": key, "name": name, "input": args} for key, (name, args) in {**refused, **opened}.items()]
+    results: dict[str, str] = {}
+    server = _stand_in_api(calls, results)
+    _use_stand_in(server, tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.chdir(repo)
+    try:
+        exit_code = cli.run_gate(cli.build_parser().parse_args(["gate", "--branch", "main", "--agents", "artemis"]))
+    finally:
+        server.shutdown()
+
+    assert [key for key in refused if "PLANTED" in results[key]] == []
+    assert [key for key in commands if "one plain command at a time" not in results[key]] == []
+    assert "COMMITTED" in results["committed"]
+    if execution.resolve_console_script("pantheon-git-readonly"):
+        assert "change" in results["wrapper"]
+    # Reading the copy counts as opening the change, and its path stays out of the verdict.
+    assert exit_code == 0, capsys.readouterr()
+    assert "/tmp/pantheon-" not in capsys.readouterr().out

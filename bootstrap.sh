@@ -12,9 +12,8 @@
 #
 # Two ways to run this:
 #   1. From a local checkout:  ./bootstrap.sh [--prefix ...]
-#   2. Via curl, no checkout:  curl -fsSL <raw-url-to-bootstrap.sh> | bash -s -- [--prefix ...] [--version vX.Y.Z]
-#      This only works once review-pantheon is public on GitHub — see fetch_tarball() below.
-#      Today (private repo) it fails loud with a clear message; it does not silently no-op.
+#   2. Via curl, no checkout:  curl -fsSL https://raw.githubusercontent.com/G-Schumacher44/review-pantheon/dev/bootstrap.sh | bash -s -- [--prefix ...] [--version vX.Y.Z]
+#      If the download fails, it fails loud with a clear message; it does not silently no-op.
 #
 # --version vX.Y.Z (remote-fetch path only — see RELEASING.md at repo root for how tags get
 # cut): pulls the RELEASE tarball .github/workflows/release.yml built and published for that
@@ -118,10 +117,8 @@ detect_local_src() {
 # PR: every fetch, success or failure, left its temp dir behind under /tmp). Setting it in main()
 # BEFORE the subshell starts sidesteps the scoping problem entirely.
 #
-# Only works once review-pantheon is public: verified while writing this against the real
-# repo — both https://codeload.github.com/G-Schumacher44/review-pantheon/tar.gz/HEAD and the
-# refs/heads/main equivalent return HTTP 404 unauthenticated while the repo is private. That
-# failure is caught below and reported with a clear next step, not masked as success.
+# A failed fetch (no network, a proxy, a GitHub error) is caught below and reported with a clear
+# next step, not masked as success.
 # ---------------------------------------------------------------------------
 fetch_tarball() {
   local work="$1"
@@ -137,9 +134,8 @@ fetch_tarball() {
   if [[ "$http_status" != "200" || ! -s "$work/repo.tar.gz" ]]; then
     {
       echo "bootstrap.sh: could not fetch $url (HTTP $http_status)."
-      echo "bootstrap.sh: review-pantheon is not public yet, so the curl-pipe install path"
-      echo "bootstrap.sh: doesn't work today — this is expected, not a bug. Clone it and run"
-      echo "bootstrap.sh: bootstrap.sh from the checkout instead:"
+      echo "bootstrap.sh: check your network or proxy, or clone the repo and run bootstrap.sh"
+      echo "bootstrap.sh: from the checkout instead:"
       echo "bootstrap.sh:   git clone https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
       echo "bootstrap.sh:   ./${REPO_NAME}/bootstrap.sh --prefix $PREFIX"
     } >&2

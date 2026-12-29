@@ -29,10 +29,16 @@ shape exists) is the convention this tier is designed around, not an access rest
 
 ## Invoking it
 
-- **In a Claude Code session** (after `install.sh --claude`): `/counsel <reference>` — the
-  generated command wraps the three agents installed at `.claude/agents/{socrates,diogenes,plato}.md`,
-  runs Socrates first when the decision is still open, then Diogenes + Plato on the resulting
-  shape, and synthesizes the verdicts.
+- **In a Claude Code session** (after `install.sh --claude`): `/counsel <reference>` runs `pantheon
+  counsel` on it and synthesizes the verdicts. Always run them through `pantheon`, 0.5.2 or newer, never
+  by taking on a persona in the session: `pantheon` gives the reviewers read limits that a session doesn't.
+- **From the CLI**: `pantheon counsel --branch` runs all three on the current branch's diff, prints
+  the verdicts and posts nothing. It reads committed changes, so a plan has to be committed first;
+  `/counsel` does that in a temporary worktree. For one of them alone:
+  `pantheon gate --branch --agents "diogenes"`. A red verdict still exits nonzero.
+- **From the GitHub Action**: `mode: counsel` posts one advisory comment, and its verdict never fails
+  the check. See
+  [examples/review-counsel.yml](https://github.com/G-Schumacher44/review-pantheon/blob/main/examples/review-counsel.yml).
 - **Through the CLI gate** — a documented exception, not the default workflow:
   `pantheon gate --pr <n> --agents "socrates diogenes plato"`. Mechanically this gates *exactly*
   like Artemis/Apollo would: a `NO_GO`/`GUT`/`FRACTURED` verdict produces the same 🔴 blocked

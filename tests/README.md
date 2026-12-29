@@ -17,7 +17,7 @@ own logic. Each is a self-contained script (16 files; verified against `git ls-t
 | `tests/test-base-pinned-read-python.sh` | `pantheon.basepin` — base-SHA-pinned reads, including the symlink-resolution and trailing-slash edge cases. Drives `python -m pantheon.basepin` as a real subprocess. |
 | `tests/test-render-comment-python.sh` | `pantheon.render` — the combined-PR-comment renderer, driven via `python3 -m pantheon.render` as a real subprocess. |
 | `tests/test-json-boundary.sh` | `pantheon/jqjson.py`, the single jq-compatible JSON parse/serialize boundary — a mechanical assertion that `pantheon/verdict.py` and `pantheon/render.py` route every JSON parse/serialize through it, never Python's `json` module directly. |
-| `tests/test-install.sh` | `install.sh`'s editor/CLI projection targets and its gate-file install (personas, the generated thin-caller workflow — including the GENERATED-marker refresh/skip ownership contract). |
+| `tests/test-install.sh` | `install.sh`'s editor/CLI projection targets and its gate-file install (personas, the generated thin-caller workflow — including the GENERATED-marker refresh/skip ownership contract), and the upgrade from what 0.5.1 installed. |
 | `tests/test-prompt-assembly-python.sh` | `pantheon.cli`'s prompt-assembly path — `_strip_frontmatter`/fence-id unit coverage, a real tokened `pantheon gate --dry-run` run (conditional on `gh`/network), and `_build_prompt()`'s base-SHA-pinning/apollo-spec-gating/fence-collision fixtures against real local git repos. |
 | `tests/test-state-persistence-python.sh` | `pantheon.state` — `update_state()`'s follow-up-mode scenarios (driven via `python -m pantheon.state update ...`), plus `load_state`/`reviewed_sha_for`/`is_ancestor` coverage. |
 | `tests/test-git-readonly-wrapper.sh` | `pantheon.execution`'s read-only git wrapper (the argv-validating, EXEC/WRITE-SURFACE-MATRIX-driven `python -m pantheon.execution wrapper ...` CLI entry point) — every hostile-shape/live-fire negative-control fixture. |
@@ -47,7 +47,7 @@ directly (argv/PATH/environment construction, temp-file placement, `gate.conf` p
 console-script resolution, and similar). **No 1:1 duplication of the black-box exams** — a pytest
 file that would just re-run scenarios a `tests/test-*-python.sh` suite already covers as a black box
 doesn't get written; each file's own docstring states what black-box coverage it complements, not
-repeats (18 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
+repeats (19 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
 
 | Script | Covers |
 |---|---|
@@ -60,11 +60,12 @@ repeats (18 files, `tests/test_*.py`; verified against `git ls-tree -r tests/tes
 | `tests/test_gate_coverage.py` | What the gate counts as reviewed (every listed agent, both sides of a moved file, which agents saw a recorded commit), plain text in the posted comment, and `install.sh` keeping its writes inside the target repo. |
 | `tests/test_jqjson.py` | `pantheon.jqjson`'s four functions directly and in isolation, parametrized across the JSON-boundary edge-case matrix. |
 | `tests/test_providers.py` | `pantheon.providers`' argv-construction, PATH-resolution, environment-construction, and timeout/process-group seams — the only coverage this module has, since no black-box suite drives it. |
-| `tests/test_read_lock.py` | The CLI's `readonly` claude lane opens nothing outside the repo under review. Runs the installed Claude Code against a local stand-in for the model API, so that half is skipped where `claude` is missing, CI included. |
+| `tests/test_read_lock.py` | The CLI's `readonly` claude lane opens nothing outside the repo under review, and a whole `--branch` run reads only the reviewed commit. Runs the installed Claude Code against a local stand-in for the model API, so that part is skipped where `claude` is missing, CI included. |
 | `tests/test_render.py` | `pantheon.render`'s `_redact_repo_root_in_value` (the DATA-level repo-root redactor) and `_machine_tail_text`'s redact-before-serialize ordering — direct pure-function coverage for the two helpers a black-box round-trip through the CLI shim (`tests/test-render-comment-python.sh`) would obscure. |
 | `tests/test_security_md_denied_commands.py` | `SECURITY.md`'s "built-in read commands" section's prose list of denied command names vs. the live `pantheon.execution.DENIED_BUILTIN_BASH_COMMANDS` constant — both directions (an addition or removal on either side is a drift). The same hand-restated-list class as `tests/test_action_guard.py`'s `check_env_bindings` coverage. |
 | `tests/test_evidence.py` | `pantheon.evidence`: a clean review with nothing to report passes, an approval from a run that never opened the change is UNVERIFIED, and `action/lib/decide.sh` end to end. |
 | `tests/test_model_and_spec_settings.py` | The `model` and `spec_file` settings: Opus by default on both surfaces from one constant, and starter files that show the real defaults. |
+| `tests/test_snapshot.py` | `pantheon.snapshot`: the copy a `readonly` review reads holds the reviewed commit's tracked files as git stores them, with no links, and nothing gets written outside it. |
 | `tests/test_specs.py` | `pantheon.specs`: which files count as a change's own spec, which are agreed and which are only the author's claim, and that both prompt builders say so when there is none. |
 | `tests/test_state.py` | `pantheon.state`'s cross-filesystem write safety — where `update_state()`'s temp file gets created, so a cross-device rename (`OSError(EXDEV)`) can never happen. |
 | `tests/test_verdict.py` | `pantheon.verdict.emit_github_output`'s `$GITHUB_OUTPUT` side effect. |

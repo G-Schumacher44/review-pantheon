@@ -34,8 +34,7 @@
 # REVIEW_RULES.md/DESIGN.md are (DESIGN.md's "Security posture").
 #
 # anthropics/claude-code-action is pinned below to a real, verified commit SHA — v1.0.298,
-# tag `v1.0.298` (the `v1` tag also currently resolves to this same commit; pin the full SHA,
-# not a tag, since tags on that repo move):
+# tag `v1.0.298` (pin the full SHA, not a tag, since tags on that repo move):
 #   https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
 #   SHA: bbf0250c9672175517039bce8e01e0ec1dfc7b23
 # Verified by dereferencing the annotated tag to its commit in a clone, then reading what changed
@@ -107,17 +106,13 @@
 #     examples/review-gate.yml.
 #   - Draft-PR skipping is NOT implemented inside this action — it can't be: whether the job
 #     that invokes this action runs at all is decided by the CALLING workflow's job-level `if:`,
-#     before this action ever starts (same reason review.yml's own draft skip is a job `if:`,
-#     not something inside the matrix steps). See examples/review-gate.yml's `if:`.
+#     before this action ever starts. See examples/review-gate.yml's `if:`.
 #   - Docs-only Apollo skip IS implemented inside this action (it needs the diff, which this
-#     action already computes) — same behavior as review.yml's, loud 🟡 skip, no Apollo run.
+#     action already computes) — loud 🟡 skip, no Apollo run.
 #
-# Honest limitation: this action can't be integration-tested end-to-end (a real `uses:
-# G-Schumacher44/review-pantheon@v1` against a real PR) until this repo is public on GitHub —
-# see DESIGN.md's "Published action" section. `.github/workflows/ci.yml`'s
-# `composite-action-self-check` job covers what CAN be verified without that: the YAML parses,
-# every file this action references under `github.action_path` actually exists, and the
-# embedded shell passes `bash -n`/shellcheck (already true via the repo-wide shellcheck job).
+# What CI covers: `.github/workflows/ci.yml`'s `composite-action-self-check` job checks that the YAML
+# parses and that every file this action references under `github.action_path` actually exists. On a
+# PR with the token secret present, it also runs this action live against that PR (`uses: ./`).
 
 name: "review-pantheon gate"
 description: >-
@@ -209,8 +204,9 @@ inputs:
       byte, by this input's own addition. "counsel" instead runs the three counsel personas
       (socrates diogenes plato — the `agents` input is ignored in this mode, same as the CLI's
       `pantheon counsel` subcommand it mirrors) and posts ONE advisory comment under a clear
-      "advisory, not a gate" banner. Counsel mode NEVER fails this job — a counsel-side error
-      surfaces in the log/comment, never as a red check; see DESIGN.md's "counsel mode" section.
+      "advisory, not a gate" banner. A counsel verdict or review error never fails this
+      job; it surfaces in the log/comment instead. Misconfiguration (missing or double auth, a
+      trigger that is not allowed) still fails it. See DESIGN.md's "counsel mode" section.
       Counsel mode is also the only mode that accepts a `workflow_dispatch` trigger (no PR
       exists yet in that context, so the verdict prints to the job log/step summary instead of
       posting a comment) — a `pull_request` trigger works in both modes.
@@ -274,7 +270,7 @@ runs:
         if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MODE" = "counsel" ]; then
           exit 0
         fi
-        echo "::error::review-pantheon: refusing to run under the '$EVENT_NAME' trigger in '$MODE' mode. Gate mode is built for the plain pull_request context only. Counsel mode additionally allows workflow_dispatch. Every other trigger is refused in both modes, including any privileged one that still populates github.event.pull_request while running with this repository's secrets over content a fork can control. See SECURITY.md, 'Fork pull requests cannot be gated by this action', and DESIGN.md's 'counsel mode' section."
+        echo "::error::review-pantheon: refusing to run under the '$EVENT_NAME' trigger in '$MODE' mode. Gate mode is built for the plain pull_request context only. Counsel mode additionally allows workflow_dispatch. Every other trigger is refused in both modes, including any privileged one that still populates github.event.pull_request while running with this repository's secrets over content a fork can control. See SECURITY.md, 'Fork pull requests', and DESIGN.md's 'counsel mode' section."
         exit 1
 
     # No scrub step for `.claude`/`.mcp.json`/CLAUDE.md here: `anthropics/claude-code-action`'s
@@ -338,8 +334,9 @@ runs:
         echo "gated=true" >> "$GITHUB_OUTPUT"
 
     # PR metadata is attacker-controlled on forks (DESIGN.md's "Security posture") — validated
-    # before it touches any shell command, same posture as the CLI lane's PR-number/branch-name/
-    # head-SHA checks in `pantheon.cli`. BASE_SHA specifically feeds `git show`/`git diff`
+    # before it touches any shell command, like the CLI lane's head-SHA check in `pantheon.cli`. Only
+    # the two SHAs are checked here; the branch name and title travel by env and are fenced in the
+    # prompt. BASE_SHA specifically feeds `git show`/`git diff`
     # below (the Resolve-gate-configuration step's base-pinned rules/spec reads, and the
     # Detect-docs-only-diff step) — both runs BEFORE this fix validated it. Runs before every
     # step that touches either SHA in a shell command; a failure here fails the whole composite
@@ -702,9 +699,27 @@ runs:
         CLAUDE_ARGS="--allowedTools \"$ALLOWED_TOOLS\"
         --permission-mode dontAsk
         --json-schema '$JSON_SCHEMA'"
+        # Under readonly the rules above are the only ones that count: no permission rule, hook, MCP server
+        # or CLAUDE.md from the runner's user or from the repo joins them. The CLI's claude lane does the
+        # same (_READONLY_ISOLATION_FLAGS in pantheon/providers.py), except that claude-code-action reads
+        # an empty --setting-sources as "all of them". `local` is the narrowest it takes: only the
+        # checkout's own .claude/settings.local.json, a file git normally ignores. --settings carries the
+        # hook that refuses every command but the git wrapper.
         if [ -n "$DENIED_TOOLS" ]; then
+          # On a pull request, claude-code-action puts the base branch's copy of that file in place. On any
+          # other event the checkout's own would load, so it has to go first.
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ -e "$GITHUB_WORKSPACE/.claude/settings.local.json" ]; then
+            echo "::error::review-pantheon: this branch commits .claude/settings.local.json, which a readonly review would load — remove it from the branch"
+            exit 1
+          fi
+          HOOK_SETTINGS_FILE="$RUNNER_TEMP/pantheon-hook-settings.json"
+          python3 "$ACTION_PATH/pantheon/execution.py" hook-settings "$ALLOWED_TOOLS" > "$HOOK_SETTINGS_FILE"
           CLAUDE_ARGS="$CLAUDE_ARGS
-        --disallowedTools \"$DENIED_TOOLS\""
+        --disallowedTools \"$DENIED_TOOLS\"
+        --tools \"Bash,Read,Grep,Glob\"
+        --setting-sources local
+        --strict-mcp-config
+        --settings \"$HOOK_SETTINGS_FILE\""
         fi
         CLAUDE_ARGS="$CLAUDE_ARGS
         --model $MODEL"

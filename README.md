@@ -122,7 +122,9 @@ every flag: [docs/CLI.md](https://github.com/G-Schumacher44/review-pantheon/blob
 **Via the Action.** Same three counsel agents, reachable through the same install as the gate
 above — no local `claude` CLI needed, since the Action invokes `anthropics/claude-code-action`
 the same way the gate does. Add `mode: counsel` to the Action step and it posts one advisory
-comment (never a failing check) instead of enforcing:
+comment instead of enforcing. A counsel verdict never fails the check; a missing secret or a
+trigger that isn't allowed still does. Counsel mode needs v0.4.0 or later, so a workflow pinned to
+an older SHA has to be re-pinned first:
 
 ```yaml
 - uses: G-Schumacher44/review-pantheon@v1
@@ -152,8 +154,9 @@ Before you hand it a token, here's what you're wiring in:
   the runner process can, the job's GitHub token included ([SECURITY.md → Execution
   tiers](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#execution-tiers)).
   The list above is what a review *uses*; this line is the honest ceiling on what it *could* read.
-- **What it can post:** exactly one PR comment — the combined verdict. No commits, no branches, no
-  releases, no settings.
+- **What it posts:** one PR comment per run, the combined verdict. The job's token could do more on
+  pull requests if a run were compromised (edit, close, label, review), but it can't push code, cut
+  releases or change settings.
 - **The permissions ceiling** is the `permissions:` block in the Quick start YAML above:
   `contents: read` and `pull-requests: write`, nothing more. GitHub enforces whatever the calling
   workflow grants, so keep that block as shown — widening it widens a compromised run's reach
@@ -177,7 +180,7 @@ Reviewing untrusted content runs read-only by default; the full model and its ho
 **Counsel agents** (Socrates, Diogenes, Plato) inform — a human weighs their verdict; they never
 gate, whatever they're pointed at (spec, design doc, proposal, code, or a diff). Via the Action,
 that split is `mode: gate` (default, Artemis + Apollo) vs. `mode: counsel` (Socrates + Diogenes +
-Plato, posts advisory, never fails a check) — see "The other half" above.
+Plato, posts advisory, its verdict never fails a check) — see "The other half" above.
 
 | Agent | Tier | Role |
 |---|---|---|
@@ -193,7 +196,7 @@ Full persona definitions, verdict vocabulary, and the gate-flow diagram: [DESIGN
 
 | I want to... | Go to |
 |---|---|
-| Install it | [docs/SETUP.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/docs/SETUP.md) — three ways, zero-token demo |
+| Install it | [docs/SETUP.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/docs/SETUP.md) — every install path, zero-token demo |
 | Use the CLI | [docs/CLI.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/docs/CLI.md) — every flag, `gate.conf`, worked examples |
 | Review security | [SECURITY.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md) — scope, reporting, honest limits |
 | Contribute | [CONTRIBUTING.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/CONTRIBUTING.md) — ground rules, dev setup |
@@ -226,8 +229,8 @@ pressure-tests the plan before it's built.
 **On generative AI use.** Claude agents built this repo — a from-scratch public rebuild of a private
 review system the author runs, no code copied over, `DESIGN.md` as the binding contract, a human
 coordinator directing. It has gated its own PRs since branch protection landed 2026-07-31 (one
-disclosed pre-gate exception used the admin hatch and was re-landed through the gate after —
-CONTRIBUTING.md's "Ground rules" covers it). The git history shows what landed before the gate and
+disclosed pre-gate exception used the admin hatch and was re-landed through the gate after). The
+git history shows what landed before the gate and
 what after; that's the point of keeping it. See DESIGN.md for the design story.
 
 ## License
