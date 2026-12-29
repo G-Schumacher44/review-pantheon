@@ -7,8 +7,8 @@ access. Doc index: [docs/README.md](docs/README.md). Binding contract: [DESIGN.m
 
 ## Checklist
 
-- [ ] **`dev` is green.** `origin/dev`'s latest commit has a passing `ci` run (all three jobs:
-      `lint-and-test`, `setup-smoke`, `composite-action-self-check`).
+- [ ] **`dev` is green.** `origin/dev`'s latest commit has a passing `ci` run (all four jobs:
+      `lint-and-test`, `setup-smoke`, `composite-action-self-check`, `publish-wiki`).
 - [ ] **Bump `pyproject.toml`'s `version` to match the tag you're about to cut** — PEP 440 form,
       no `v` prefix (tag `vX.Y.Z` → `version = "X.Y.Z"`). Do this as part of the
       `dev` → `main` promotion PR below (or a follow-up commit on `main` before tagging) — it must
@@ -36,9 +36,12 @@ access. Doc index: [docs/README.md](docs/README.md). Binding contract: [DESIGN.m
          promotion step above) fails here, not silently.
       3. **Verify the tag matches `pyproject.toml`'s version** (the bump step above) — fails
          loud on mismatch, before any build or test step runs.
-      4. **Re-run the lint/fixture/quality-gate suite.** The same suite `ci.yml`'s `lint-and-test`
-         job runs — every fixture suite, plus the `pantheon` package's own `pip install -e .` +
-         `ruff`/`mypy`/`pytest` gates — pinned at the tag (not a branch head).
+      4. **Re-run most of the lint/fixture/quality-gate suite.** The fixture suites `ci.yml`'s
+         `lint-and-test` job runs, plus the `pantheon` package's own `pip install -e .` +
+         `ruff`/`mypy`/`pytest` gates — pinned at the tag (not a branch head). It leaves out
+         actionlint, `tests/check_action_expressions.py`, `tests/test-action-refs.sh`, the unchecked
+         `mktemp -d` guard, the two doc-text checks and the `sync-wiki.py` check. Only `ci` covers
+         those, so confirm it is green on the `main` commit before tagging.
       5. **Build and publish.** Only if step 4 passes: builds `review-pantheon-vX.Y.Z.tar.gz`
          (`agents/`, `skills/`, `pantheon/`, `pyproject.toml`, `bootstrap.sh`, `install.sh`,
          `REVIEW_RULES.example.md`, `gate.conf.example`, `LICENSE`, `README.md`) — no `action/`
@@ -89,9 +92,6 @@ with a permissions error, that's the ruleset doing its job, not a bug.
 
 - [ ] Spot-check `examples/review-gate.yml`'s `uses: G-Schumacher44/review-pantheon@v1` still
       resolves to the tag you just moved `v1` to (`gh api repos/G-Schumacher44/review-pantheon/git/ref/tags/v1`).
-- [ ] If this was the first-ever release (no `v1` existed before), this is also the point where
-      `examples/review-gate.yml`'s `@v1` reference and `bootstrap.sh`'s `curl | bash` remote-fetch
-      path stop being aspirational — see `examples/review-gate.yml`'s header comment.
 - [ ] `install.sh`'s Way A pins a full commit SHA (`WAY_A_PIN_SHA`/`WAY_A_PIN_RELEASE` near its
       top), deliberately NOT the `v1` tag — moving `v1` above does not re-pin it. Decide whether
       this release warrants re-pinning Way A too (resolve the new tag's commit the same way,

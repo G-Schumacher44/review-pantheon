@@ -20,7 +20,8 @@ venv — see [SETUP.md](SETUP.md).
 pantheon --version
 pantheon gate (--pr <number> | --branch [BASE]) [--provider <lane>]
               [--agents "artemis apollo"] [--execution readonly|trusted] [--dry-run]
-pantheon counsel (--pr <number> | --branch [BASE]) [--provider <lane>] [--dry-run]
+pantheon counsel (--pr <number> | --branch [BASE]) [--provider <lane>]
+                 [--execution readonly|trusted] [--dry-run]
 ```
 
 `pantheon --version` prints the installed `review-pantheon` version and exits 0 — the value is
@@ -99,7 +100,7 @@ file-execution vector to worry about in the first place.
 `readonly` is the default on every surface that invokes Claude — the CLI (`pantheon.providers`'
 claude lane) and the published action (`action.yml`), which every workflow-file install method
 inherits since it's the only implementation now (issue #36). Both configure the identical
-`Bash(<wrapper path> *)` allowlist plus `--permission-mode dontAsk`, routing every Bash call
+`Bash(<wrapper path> *)` allowlist plus `--permission-mode dontAsk`, routing git reads
 through `pantheon/execution.py`'s wrapper instead of a bare `git` prefix pattern (a prefix match
 can't distinguish `git diff` from `git diff --output=tracked-file`, which git's own docs describe
 as a write).
@@ -134,14 +135,14 @@ docstring and `tests/test-git-readonly-wrapper.sh`.
 </details>
 
 **The built-in bypass — now denied under `readonly`.** Claude Code auto-approves a built-in set of
-read commands before `--allowedTools` is consulted, in every permission mode: `ls`, `cat`, `echo`,
-`pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and bare
-read-only `git` forms. Those never reach the wrapper, so none of the forced-environment
+read commands before `--allowedTools` is consulted, in every permission mode. It includes `ls`,
+`cat`, `echo`, `pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`,
+`stat`, `du`, `cd`, and bare read-only `git` forms. Those never reach the wrapper, so none of the forced-environment
 protections above applied to them.
 
-`readonly` now emits an explicit deny rule for each — deny beats allow in Claude Code's own
-precedence — so a bare `git status` or `cat` is refused rather than auto-approved. If you see a
-command refused under `readonly` that you expected to work, this is why, and it is intended;
+`readonly` now emits an explicit deny rule for each command named above — deny beats allow in Claude
+Code's own precedence — so a bare `git status` or `cat` is refused rather than auto-approved. If
+you see a command refused under `readonly` that you expected to work, this is why, and it is intended;
 `trusted` restores full Bash.
 
 **What a review can read.** Under `readonly`, `Read`, `Grep` and `Glob` work inside the repo under review
@@ -189,7 +190,9 @@ the file will sit untracked-but-visible and can get accidentally `git add -A`'d 
   posted.
 - **A different, newer head SHA recorded** → follow-up mode: the diff range narrows to
   `<reviewed_sha>..<head_sha>` instead of the full PR, and the prompt tells the agent to read its
-  own prior comment first rather than re-auditing everything.
+  own prior comment first rather than re-auditing everything. Under `readonly` the agent has no way
+  to fetch that comment, so the review covers only the new commits and earlier yellow findings aren't
+  carried forward.
 - **Force-push / rebase / history rewrite since the recorded SHA** → `pantheon gate` checks
   ancestry (`git merge-base --is-ancestor`), not just that the old SHA still exists as a fetchable
   object (it can be fetchable and no longer an ancestor). When ancestry fails, it falls back to
@@ -260,10 +263,11 @@ is why it is a separate mode rather than a flag:
 | Exit code | 0 green/yellow, 1 otherwise | same |
 | Dedupe state | records `reviewed_sha` | none — every run is deliberate |
 
-**Everything security-critical is shared, not reimplemented.** Personas, the verdict decider,
-house rules, the spec and `gate.conf` are still read from a **base-anchored commit**, never your
-working tree — `pantheon.basepin` takes a SHA and does not care where it came from. In PR mode
-that SHA is the PR's base commit; in branch mode it is `origin/BASE`'s **tip** — deliberately
+**Everything security-critical is shared, not reimplemented.** House rules, the spec and the
+`gate.conf` keys that shape gate behavior are read from a **base-anchored commit**. Personas and the
+verdict decider come from your installed package. None of them come from your working tree —
+`pantheon.basepin` takes a SHA and does not care where it came from. In PR mode that SHA is the
+PR's base commit; in branch mode it is `origin/BASE`'s **tip** — deliberately
 not the merge-base, so the branch under review can't select an older policy by choosing its
 fork point (the merge-base anchors only the *diff range*). Only three things differ between the
 modes: base resolution, the prompt header, and where the verdict goes.
@@ -287,8 +291,9 @@ pantheon gate --pr 42 --dry-run
 ```
 
 Real `gh pr view`, real fetched refs, real diff range and docs-only/follow-up detection, real
-prompt assembly per agent — right up to the point of calling a provider. Prints, per agent, the
-command it *would* run and the comment it *would* post, to stdout only. Zero tokens, zero risk to
+prompt assembly per agent — right up to the point of calling a provider. Prints one line per agent
+to stderr (provider, model, prompt path) and the comment it *would* post to stdout. Zero tokens,
+zero risk to
 the PR (nothing posted, no PR ever recorded as reviewed) — though it does bootstrap an empty
 `.review-gate-state.json` if one doesn't exist yet, see [the state/follow-up
 model](#the-state--follow-up-model)'s caveat. Full walkthrough:
@@ -317,8 +322,8 @@ pantheon gate --pr 42
 
 Same command — follow-up mode is automatic, keyed off `.review-gate-state.json`. If PR #42's
 head has moved since the last recorded `reviewed_sha`, this run reviews only the incremental
-diff and tells the agent to read its own prior comment first (or the full diff again, loudly, if
-the head was force-pushed past the recorded SHA — see [The state/follow-up
+diff (or the full diff again, loudly, if the head was force-pushed past the recorded SHA — see [The
+state/follow-up
 model](#the-state--follow-up-model)).
 
 </details>

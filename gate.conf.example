@@ -1,6 +1,8 @@
 # review-pantheon gate config — copy to gate.conf at your repo root and edit.
 # Simple key=value, one per line. Blank lines and lines starting with # are ignored.
 # Every key is optional; the runner falls back to the defaults shown here.
+# No spaces around "=" and no leading spaces. Lines that don't match key=value, and unknown keys, are
+# ignored without a warning. A comment needs its own line: text after a value becomes part of it.
 
 # Provider lane — claude, codex, gemini, or cursor.
 provider=claude

@@ -30,10 +30,8 @@ lookup kept as a fallback for a raw checkout run via ``PYTHONPATH`` (no install 
 Every JSON parse/serialize in this module goes through ``pantheon.jqjson`` — this module's own
 "JSON boundary" — never Python's own ``json`` module directly.
 
-Fixture suites: tests/test-prompt-assembly.sh (a black-box equivalent,
-tests/test-prompt-assembly-python.sh, exercises this module's prompt-assembly path via
-``--dry-run``), tests/test-execution-tier.sh (its CLI-wiring parts B/C/D/E/G — this module is
-what Slice 3's own migration exam deferred those to), tests/test-setup-smoke.sh,
+Fixture suites: tests/test-prompt-assembly-python.sh (this module's prompt-assembly path via
+``--dry-run``), tests/test-execution-tier-python.sh (its CLI-wiring parts), tests/test-setup-smoke.sh,
 tests/test-bootstrap-release-e2e.sh, tests/test-install.sh (indirectly, via ``install.sh``'s own
 black-box shape).
 """
@@ -81,8 +79,9 @@ _DEFAULT_EXECUTION = "readonly"
 # Resolving the installed CONSOLE SCRIPT, not `python -m pantheon.execution wrapper`, is
 # load-bearing, not a style preference — a two-round Codex finding on this port's own PR: this
 # string becomes the ONE allowed Bash prefix under the `readonly` execution tier
-# (`Bash(<this> *)`), and providers now run with the target repo's OWN checkout as their cwd
-# (see this module's own `_run_agent`/`providers.provider_run`). Round 1's fix was `-I` (isolated
+# (`Bash(<this> *)`), and at the time providers ran with the target repo's OWN checkout as their cwd
+# (they now run from a neutral scratch directory under `readonly`, and from the checkout under
+# `trusted`; see this module's own `_run_agent`). Round 1's fix was `-I` (isolated
 # mode) on a `python -m` invocation — `-m` prepends the current working directory to `sys.path`,
 # so a hostile PR checkout committing its own `pantheon/execution.py` would get imported instead
 # of the real one; `-I` disables that cwd-prepend. Round 2's fresh evidence: `-I` ALSO disables
@@ -110,8 +109,9 @@ def _wrapper_invocation(repo_root: str) -> str:
     ``python -m pantheon.execution wrapper`` form only when the console script genuinely isn't
     installed anywhere ``resolve_console_script`` checks (a plain dev checkout run via
     ``PYTHONPATH`` — this module's own docstring discloses the package-layout caveat that
-    produces this case) — a loud stderr warning every time that fallback fires, so this
-    narrower posture is never silent.
+    produces this case) — a loud stderr warning every time that fallback fires. That form usually
+    can't start from the provider's environment, which clears ``PYTHONPATH`` and launches from a scratch
+    directory, so such a run gives agents no git access under ``readonly``.
 
     **``--repo-root <repo_root>`` is baked into the returned string itself, as a FIXED literal
     segment of the ONE allowed Bash-tool prefix — a CRITICAL fix (adversarial review).** Provider
@@ -149,9 +149,9 @@ def _wrapper_invocation(repo_root: str) -> str:
     _note(
         f"the '{_WRAPPER_SCRIPT_NAME}' console script is not installed (checked alongside "
         "sys.executable and the per-user scripts directory) — falling back to 'python -m "
-        "pantheon.execution wrapper', which does NOT close the checkout-directory-shadowing "
-        "vector a real `pip install`/`pip install -e .` of this package closes. Run one of "
-        "those to get the hardened path."
+        "pantheon.execution wrapper', which usually can't start inside the provider's "
+        "environment, so agents get no git access under readonly. Run `pip install` or `pip "
+        "install -e .` of this package before a live run."
     )
     return f"{sys.executable} -m pantheon.execution wrapper --repo-root {quoted_repo_root}"
 
@@ -1593,7 +1593,7 @@ def _add_gate_flags(parser: argparse.ArgumentParser, *, with_agents: bool) -> No
     # Deliberately NOT argparse `choices=` here — an invalid value must fail with THIS module's
     # own "unknown execution tier '<value>' (must be 'readonly' or 'trusted')" message (matching
     # the retired bash CLI's die() text byte-for-byte, removed in #29, which
-    # tests/test-execution-tier.sh's Part C asserts on via a substring grep), not argparse's own
+    # tests/test-execution-tier-python.sh asserts on via a substring grep), not argparse's own
     # differently-worded "invalid choice" error. Validated manually in run_gate() via
     # pantheon.execution.validate_execution() instead.
     parser.add_argument(

@@ -267,16 +267,16 @@ KNOWN_PROVIDERS: tuple[str, ...] = ("claude", "codex", "gemini", "cursor")
 # pyproject.toml's [project.scripts] entry) — mirrors pantheon.cli's own `_wrapper_invocation()`
 # exactly; see that function's docstring for the full three-round rationale (round 1: `python -m
 # pantheon.execution wrapper` is shadowable by a hostile checkout's own same-named file, because
-# a provider now runs with the checkout as its cwd and `-m` prepends cwd to sys.path; round 2:
+# a provider then ran with the checkout as its cwd and `-m` prepends cwd to sys.path; round 2:
 # `-I` closed that but broke `pip install --user`; round 3, this fix: a console script's own
 # `sys.path[0]` is its OWN install directory, never the caller's cwd, closing the shadow with no
 # `-I`-style collateral restriction).
 _WRAPPER_SCRIPT_NAME = "pantheon-git-readonly"
 
 # The verdict-contract JSON Schema (DESIGN.md's "Verdict contract") — the SAME schema text
-# action.yml already passes to claude-code-action's own `claude_args` via `--json-schema` (kept
-# byte-identical deliberately, not re-derived, so every surface that can enforce a schema at all
-# enforces the identical one). Issue #26 item 3: the CLI (Python) lane used to invoke
+# action.yml passes to claude-code-action's own `claude_args` via `--json-schema`, so every
+# surface that can enforce a schema at all enforces the identical one.
+# Issue #26 item 3: the CLI (Python) lane used to invoke
 # `claude -p ...` and merely HOPE the model ended with a trailing JSON object, relying entirely
 # on pantheon.verdict's own trailing-JSON-extraction fallback — the flag this constant is used
 # with (`--json-schema`, confirmed present via `claude --help`) exists and the GitHub Action
@@ -287,7 +287,7 @@ _WRAPPER_SCRIPT_NAME = "pantheon-git-readonly"
 # (fail-closed in the WRONG direction: a real, reviewable result reported as NOT GATED). So it is
 # strict on what decide() branches on (agent/verdict/has_blocker/findings + severity) and permits
 # every JSON type on the five display fields, which decide() ignores and the render layer
-# sanitizes. DESIGN.md's "Verdict contract" owns the full rationale and the incident history —
+# sanitizes. DESIGN.md's "Verdict contract" owns the full rationale —
 # this is the pointer, not a second copy of the story.
 #
 # The display fields stay DECLARED (with a permissive type union) rather than omitted from
@@ -296,12 +296,8 @@ _WRAPPER_SCRIPT_NAME = "pantheon-git-readonly"
 # a much weaker finding, and the schema is the strongest shape signal the generation gets.
 # Permissive-but-declared keeps the guidance without reintroducing the strictness.
 #
-# TWO copies, not three: this constant and `action.yml`'s `JSON_SCHEMA`. A third copy used to
-# live in the vendored `action/review.yml` as an INLINE `--json-schema '...'` argument with NO
-# variable name — a grep for `JSON_SCHEMA` found two and reported the third absent, which is how
-# it once drifted a revision behind; the byte-identity test searches by content for that reason.
-# Issue #36 deleted that vendored duplicate. Change one, change both (#32 tracks deriving them
-# from this constant instead).
+# ONE copy: `action.yml` derives its `JSON_SCHEMA` from this constant at run time, and
+# tests/test_providers.py checks that derivation.
 VERDICT_JSON_SCHEMA = (
     '{"type":"object","properties":{"agent":{"type":"string"},"verdict":{"type":"string"},'
     '"has_blocker":{"type":"boolean"},"findings":{"type":"array","items":{"type":"object",'

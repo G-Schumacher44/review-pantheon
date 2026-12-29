@@ -33,6 +33,11 @@ shape exists) is the convention this tier is designed around, not an access rest
   generated command wraps the three agents installed at `.claude/agents/{socrates,diogenes,plato}.md`,
   runs Socrates first when the decision is still open, then Diogenes + Plato on the resulting
   shape, and synthesizes the verdicts.
+- **From the CLI**: `pantheon counsel --branch` runs all three on the current branch's diff, prints
+  the verdicts and posts nothing. A red verdict still exits nonzero.
+- **From the GitHub Action**: `mode: counsel` posts one advisory comment, and its verdict never fails
+  the check. See
+  [examples/review-counsel.yml](https://github.com/G-Schumacher44/review-pantheon/blob/main/examples/review-counsel.yml).
 - **Through the CLI gate** — a documented exception, not the default workflow:
   `pantheon gate --pr <n> --agents "socrates diogenes plato"`. Mechanically this gates *exactly*
   like Artemis/Apollo would: a `NO_GO`/`GUT`/`FRACTURED` verdict produces the same 🔴 blocked

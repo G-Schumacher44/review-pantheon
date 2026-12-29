@@ -33,8 +33,6 @@ itself. Before running `pantheon gate`:
 3. Genuinely not installed? One line, pick whichever you have:
    - `pipx install review-pantheon` (or `pip install review-pantheon`). If pipx's own app
      directory isn't on `PATH` (install succeeds, `command -v` still fails), run
-     `pipx ensurepath` and open a fresh shell.. If pipx's own app
-     directory isn't on `PATH` (install succeeds, `command -v` still fails), run
      `pipx ensurepath` and open a fresh shell.
    - `brew install g-schumacher44/tap/review-pantheon`
    - Developing against a checkout: `pip install -e .` from inside the review-pantheon repo.
@@ -50,8 +48,8 @@ pantheon gate --pr <number> --dry-run
 ```
 
 Does everything real up to the point of spending a token: real `gh pr view`, real diff range,
-real docs-only/follow-up detection, real per-agent prompt assembly — then prints, per agent, the
-provider command it *would* run and the comment it *would* post, to stdout only. No provider is
+real docs-only/follow-up detection, real per-agent prompt assembly — then prints one line per agent
+to stderr (provider, model, prompt path) and the comment it *would* post to stdout. No provider is
 called, nothing is posted, no PR is ever recorded as reviewed. Run this before every first live
 gate on a PR you haven't seen the shape of yet.
 
@@ -96,7 +94,8 @@ after the verdict was computed.
 
 Re-running `pantheon gate --pr <number>` against a PR that already has a recorded `reviewed_sha` in
 `.review-gate-state.json` reviews only `reviewed_sha..head` and tells the agent to read its own
-prior comment instead of re-auditing from scratch. The state only advances on a green or yellow
+prior comment instead of re-auditing from scratch. Under `readonly` the agent has no way to fetch
+that comment, so the review covers only the new commits. The state only advances on a green or yellow
 outcome — a red or unverified run leaves it untouched, so the next attempt still retries from the
 last *successfully* recorded SHA rather than treating a failed gate as if it had reviewed
 anything. A force-push past the recorded SHA is detected by ancestry check and falls back to a

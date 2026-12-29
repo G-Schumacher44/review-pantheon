@@ -47,8 +47,8 @@ pantheon = "pantheon.cli:main"
 # The readonly execution tier's own Bash-tool entry point (`pantheon.cli`'s `_WRAPPER_INVOCATION`/
 # `pantheon.providers`' `_FALLBACK_WRAPPER_CMD` resolve THIS installed script's own absolute path,
 # not a bare `python -m pantheon.execution wrapper` invocation — a Codex review finding on this
-# port's own PR: `python -m <module>` prepends the CURRENT WORKING DIRECTORY to sys.path, and a
-# provider now runs with the target repo's own (potentially hostile) checkout as its cwd, so a
+# port's own PR: `python -m <module>` prepends the CURRENT WORKING DIRECTORY to sys.path, so
+# run from the target repo's own (potentially hostile) checkout, a
 # PR-committed `pantheon/execution.py` would get imported instead of the real one. A console-
 # script entry point doesn't have this problem — its own generated launcher's `sys.path[0]` is
 # the SCRIPT'S OWN directory (this package's install location), never the caller's cwd, verified
