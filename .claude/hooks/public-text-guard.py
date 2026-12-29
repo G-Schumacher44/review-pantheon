@@ -30,6 +30,7 @@ import base64
 import binascii
 import fnmatch
 import functools
+import glob
 import json
 import os
 import re
@@ -42,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.environ.get("PUBLIC_TEXT_CACHE") or os.path.join(
     os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "public-text-guard.json")
+NEW_REPO = "the new repository"
 TTL = {"public": 86400, "private": 600, "names": 86400}
 # Past these sizes the text counts as not read, which stops the call: half a check would look like a clean one.
 MAX_FILE = int(os.environ.get("PUBLIC_TEXT_MAX_FILE", 2_000_000))
@@ -83,9 +85,9 @@ class Finding:
 class Terms:
     """Private words and private repository names, minus the allowed ones."""
 
-    def __init__(self, words=(), allowed=(), private_repos=(), public_repos=()):
+    def __init__(self, words=(), allowed=(), private_repos=(), public_repos=(), listed=False):
         self.allowed = {a.lower() for a in allowed}
-        self.knows_repos = bool(private_repos)
+        self.knows_repos = listed
         self.rules = [("a private name", self._rx([w for w in words if w.lower() not in self.allowed]))]
         public_parts = {p for r in public_repos for p in re.split(r"[-_.]", r.split("/")[-1].lower())}
         public_names = {r.split("/")[-1].lower() for r in public_repos}
@@ -184,7 +186,7 @@ def cache_write(updates):
 
 def visibility(slug):
     """'public', 'private' or 'unknown'. Remembered briefly, because a private one can be made public."""
-    if slug == "gist":
+    if slug in ("gist", NEW_REPO):
         return "public"
     key = "repo:" + slug.lower()
     old, at = cache_read().get(key, (None, 0))
@@ -244,19 +246,19 @@ def default_slug(cwd):
 
 
 def account_repos(cwd):
-    """(private, public) repositories, as owner/name. GitHub is the list; nothing is kept by hand."""
+    """(private, public, whether GitHub gave the list) repositories, as owner/name. Nothing is kept by hand."""
     names, at = cache_read().get("names", (None, 0))
     if names and time.time() - at < TTL["names"]:
-        return names
+        return [*names, True]
     got = run(["gh", "api", "--paginate", "user/repos?per_page=100", "--jq", '.[] | .visibility + " " + .full_name'],
               timeout=25)
     if got:
         pairs = [line.split(" ", 1) for line in got.splitlines() if " " in line]
         names = [[s for v, s in pairs if v != "public"], [s for v, s in pairs if v == "public"]]
         cache_write({"names": names})
-        return names
+        return [*names, True]
     if names:
-        return names
+        return [*names, True]
     # Cloud sessions can't list the account. The repositories cloned next to this one are a fair stand-in.
     top = (git(cwd, "rev-parse", "--show-toplevel") or "").strip() if cwd else ""
     root, slugs = os.path.dirname(top), set()
@@ -266,7 +268,7 @@ def account_repos(cwd):
     slugs = sorted(filter(None, slugs))
     with ThreadPoolExecutor(8) as pool:
         seen = list(zip(slugs, pool.map(visibility, slugs)))
-    return [[s for s, v in seen if v == "private"], [s for s, v in seen if v == "public"]]
+    return [[s for s, v in seen if v == "private"], [s for s, v in seen if v == "public"], False]
 
 
 def read_list(text):
@@ -353,7 +355,7 @@ CHANGES_NOTHING = {
     "seq", "basename", "dirname", "realpath", "readlink", "stat", "file", "shasum", "sha256sum", "md5", "gh", "curl", "git",
     "eval", "fi", "done", "}", "esac", "awk", "tee", "cp", "mv", *SHELLS}
 # Test and lint runs. They can write files too, but stopping every `test && commit && push` would cost more than it finds.
-CHECKS_ONLY = re.compile(r"(?:(?:uv|poetry|pipenv) run |npx |python[\d.]* -m )?(?:pytest|mypy|pyright|tsc|shellcheck|unittest|eslint"
+CHECKS_ONLY = re.compile(r"(?:(?:uv|poetry|pipenv) run |npx |python[\d.]* -m )?(?:pytest|mypy|pyright|tsc|shellcheck|unittest|py_compile|eslint"
                          r"|ruff (?:check|format --check)|(?:npm|pnpm|yarn|go|cargo|make|swift|bun|deno) (?:run )?(?:test|lint|vet|check))\b"
                          r"(?!.* --fix)")
 
@@ -438,7 +440,10 @@ class Reader:
                 self.i = min(end + 1, len(self.s))
             text = "\n".join(body)
             if not literal:
-                text = re.sub(r"\$\{?(\w+)\}?", lambda m: self.lookup(m.group(1)) or m.group(0), text)
+                w = Word()
+                inner = Reader(text, self.state)
+                inner.expand_until(w, None)
+                text, cmd.stdin_unknown = w.text, w.unknown
             cmd.stdin = text
         self.pending = []
 
@@ -487,16 +492,7 @@ class Reader:
             elif c == '"':
                 self.i += 1
                 w.quoted = True
-                while self.i < len(self.s) and self.peek() != '"':
-                    if self.peek() == "\\":
-                        nxt = self.s[self.i + 1:self.i + 2]
-                        w.text += "" if nxt == "\n" else nxt if nxt in '"\\$`' else "\\" + nxt
-                        self.i += 2
-                    elif self.peek() in "$`":
-                        self.expand(w)
-                    else:
-                        w.text += self.peek()
-                        self.i += 1
+                self.expand_until(w, '"')
                 self.i += 1
             elif c in "$`":
                 self.expand(w)
@@ -508,6 +504,19 @@ class Reader:
                 w.text += c
                 self.i += 1
         return w
+
+    def expand_until(self, w, end):
+        """Text in double quotes, or the body of a heredoc (no end): $ and ` are worked out, the rest is as written."""
+        while self.i < len(self.s) and self.peek() != end:
+            if self.peek() == "\\":
+                nxt = self.s[self.i + 1:self.i + 2]
+                w.text += "" if nxt == "\n" else nxt if nxt and nxt in "\\$`" + (end or "") else "\\" + nxt
+                self.i += 2
+            elif self.peek() in "$`" and self.peek(2) != "$'":
+                self.expand(w)
+            else:
+                w.text += self.peek()
+                self.i += 1
 
     def expand(self, w):
         rest = self.s[self.i:]
@@ -567,12 +576,31 @@ def output_of(cmds, state):
         paths = [a for a in args if not (a.text.startswith("-") and len(a.text) > 1)]
         return read_paths(paths, state) if paths and paths[0].text != "-" else stdin_of(cmd, state)
     if name in ("echo", "printf"):
-        return None if any(a.unknown for a in args) else " ".join(a.text for a in args).replace("\\n", "\n")
+        if any(a.unknown for a in args):
+            return None
+        said = [a.text for a in args]
+        return printf(said) if name == "printf" else " ".join(said).replace("\\n", "\n")
     if [w.text for w in cmd.words] == ["git", "rev-parse", "--show-toplevel"]:
         return (git(state.cwd, "rev-parse", "--show-toplevel") or "").strip() or None if state.cwd else None
     if name in SAFE_OUTPUT or [w.text for w in cmd.words[:2]] in (["git", "rev-parse"], ["git", "describe"]):
         return "0"
     return None
+
+
+def printf(args):
+    """What printf prints, for the formats people use (%s %b %q %d %i %%); else None."""
+    args = args[1:] if args[:1] == ["--"] else args
+    if not args or args[0].startswith("-"):
+        return None
+    form, values, out = args[0], args[1:], []
+    parts = re.split(r"(%(?:-?\d*[sbqdi]|%))", form)
+    if any("%" in p for p in parts[::2]):
+        return None
+    takes = [p for p in parts[1::2] if p != "%%"]
+    for _ in range(max(1, -(-len(values) // len(takes))) if takes else 1):      # the format repeats until all are used
+        for n, p in enumerate(parts):
+            out.append(p if n % 2 == 0 else "%" if p == "%%" else values.pop(0) if values else "")
+    return "".join(out).replace("\\n", "\n").replace("\\t", "\t")
 
 
 def read_paths(words, state):
@@ -678,6 +706,9 @@ def handle(cmd, state):
             if name == "timeout" and words:
                 words.pop(0)
             continue
+        elif name == "find" and any(w.text in ("-exec", "-execdir") for w in words):
+            words = words[next(i for i, w in enumerate(words) if w.text in ("-exec", "-execdir")) + 1:]
+            continue
         elif t not in KEYWORDS:
             break
         words.pop(0)
@@ -766,7 +797,7 @@ def script_command(cmd, name, words, state):
         elif files and args[files[0]].text != "-":
             code, args = file_text(args[files[0]], state), args[files[0] + 1:]
         else:
-            code = stdin_of(cmd, state)
+            code = stdin_of(cmd, state) if cmd.stdin is None else cmd.stdin
     elif "/" in words[0].text and not words[0].unknown:
         code = file_text(words[0], state)
         first = (code or "").split("\n", 1)[0]
@@ -970,6 +1001,10 @@ def git_push(args, cwd, state):
         heads.append("--branches")
     if names & {"--tags", "--mirror", "--follow-tags"}:
         heads.append("--tags")
+    kinds = [f"refs/{k}" for h, k in (("--branches", "heads"), ("--tags", "tags")) if h in heads]
+    for name in (git(cwd, "for-each-ref", "--format=%(refname:lstrip=2)", *kinds) or "").split() if cwd and kinds else ():
+        if not resolves(cwd, f"refs/remotes/{remote}/{name}"):      # one that is there already is public already
+            post.add("the branch or tag name", name)
     if not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
@@ -988,12 +1023,12 @@ GH_WRITES = {
     "issue": {"create", "edit", "comment", "close", "reopen", "new"},
     "release": {"create", "edit", "new", "upload"},
     "gist": {"create", "edit", "new"},
-    "repo": {"create", "edit", "new"},
+    "repo": {"create", "edit", "new", "rename"},
     "label": {"create", "edit"},
     "discussion": {"create", "comment", "edit"},
 }
 GH_TEXT = {"-t", "--title", "-b", "--body", "-n", "--notes", "-c", "--comment", "-d", "--description", "--desc",
-           "--subject", "--homepage"}
+           "--subject", "--homepage", "--add-topic"}
 GH_FILE = {"-F", "--body-file", "--notes-file"}
 GH_OTHER = {"-R", "--repo", "-H", "--head", "-B", "--base", "-l", "--label", "-a", "--assignee", "-r", "--reviewer",
             "-m", "--milestone", "-p", "--project", "-T", "--template", "--target", "--match-head-commit",
@@ -1026,16 +1061,25 @@ def gh_command(cmd, args, local, state):
         takes = takes - {"-d", "-f"}
     elif group in ("release", "gist") and verb != "edit":
         takes = takes - {"-p", "-d"} if group == "release" else takes - {"-p"}
+    elif group == "repo":
+        takes = takes | {"-s", "--source", "--remote", "-h", "-g", "--gitignore", "--license", "--team"}
     flags, rest = options(args[2:], takes)
     slug, texts = env_repo, []
     for flag, w in flags:
         if flag in ("-R", "--repo") and w:
             slug = "?" if w.unknown else slug_of(w.text) or slug
-        elif flag in GH_FILE and w:
+        elif (flag in GH_FILE or group == "gist" and flag in ("-a", "--add")) and w:
             texts.append(("the text", file_or_stdin(w, cmd, state)))
         elif w:
             needed = flag in GH_TEXT
             texts.append(("the title" if flag in ("-t", "--title", "--subject") else "the text" if needed else flag, w))
+    if group == "gist" and verb != "edit" and not rest:
+        texts.append(("the text", stdin_of(cmd, state)))
+    if group in ("release", "gist") and (group == "release" or verb == "edit") and rest:
+        texts.append(("the release" if group == "release" else "the gist", rest.pop(0)))    # the tag, or which gist
+    if group == "repo" and verb in ("create", "new"):
+        new_repo({f: w for f, w in flags}, rest, state)
+        return
     for w in rest:
         m = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues|discussions)/\d+", w.text)
         if m:
@@ -1043,9 +1087,9 @@ def gh_command(cmd, args, local, state):
         elif group == "gist":
             texts.append((w.text, file_or_stdin(w, cmd, state)))
         elif group == "release":
-            texts.append(("the release", os.path.basename(w.text) if not w.unknown else ""))
-        elif group == "repo" and verb != "edit":
-            return                                                  # a new repository isn't on GitHub yet
+            texts += asset(w, state)
+        elif group == "repo" and verb == "rename":
+            texts.append(("the name", w))
         elif group == "repo":
             slug = slug_of(w.text) or slug
         elif group == "label":
@@ -1060,6 +1104,48 @@ def gh_command(cmd, args, local, state):
             post.add(where, got)
     if group == "pr" and verb in ("create", "new"):
         pr_commits(post, flags, state)
+    state.found.append(post)
+
+
+ARCHIVES = re.compile(r"\.(?:zip|t?gz|tgz|bz2|xz|zst|7z|whl|jar|deb|rpm|dmg|pkg|msi|exe|ipa|apk|aab|vsix|png|jpe?g|gif|pdf|sig|asc|mp4)$", re.I)
+
+
+def asset(w, state):
+    """The name of each release file, and what is in it when it is text."""
+    path = w.text.split("#", 1)[0]
+    if w.unknown:
+        return [("the release file", None)]
+    full = os.path.normpath(os.path.join(state.cwd or "/", os.path.expanduser(path)))
+    out = []
+    for f in (sorted(glob.glob(full)) if re.search(r"[*?\[]", full) else [full]) or [full]:
+        name = os.path.basename(f) if f != full else path
+        out.append(("the release file's name", name + (" " + w.text.split("#", 1)[1] if "#" in w.text else "")))
+        if f in state.files or not os.path.exists(f):
+            if not ARCHIVES.search(name):
+                got = state.files.get(f)
+                out.append((name, got if isinstance(got, str) else None))
+        elif not is_binary(f):
+            out.append((name, read_file(f)))
+    return out
+
+
+def new_repo(given, rest, state):
+    """`gh repo create x --public --source . --push` publishes everything the folder holds."""
+    if "--public" not in given:
+        return
+    source = given.get("-s", given.get("--source"))
+    cwd = state.cwd
+    if source is not None:
+        cwd = None if source.unknown or not cwd else os.path.normpath(os.path.join(cwd, os.path.expanduser(source.text)))
+    post = Post("gh repo create", NEW_REPO, cwd)
+    for w in rest:
+        post.add_word("the name", w)
+    for f in ("-d", "--description", "-h", "--homepage"):
+        post.add_word("the description", given.get(f))
+    if "--push" in given and cwd:
+        post.unpushed([state.head], already_out(remotes(cwd), None), state)
+    elif "--push" in given:
+        post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     state.found.append(post)
 
 
@@ -1281,7 +1367,7 @@ def judge(posts):
             hard = public and not (post.loose and f.kind == PATH)
             (stop if hard else warn).append(f"{post.action} ({place}): {f}")
         if public and not terms.knows_repos:
-            post.notes.append("private repository names can't be looked up here, so check for them yourself")
+            post.notes.append("GitHub can't list your private repositories here, so check for their names yourself")
         if post.unseen and seen != "private":
             (stop if public and not post.nested else warn).append(
                 f"{post.action} ({place}): it would send a commit that this same command makes from files that can't be read "
