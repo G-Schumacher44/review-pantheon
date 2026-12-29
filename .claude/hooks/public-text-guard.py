@@ -916,8 +916,9 @@ def git_command(cmd, args, state):
         return
     sub, args = args[i].text, args[i + 1:]
     if sub in ("add", "stage"):
-        _, paths = options(args, set())
-        state.staged.append((cwd, [p.text for p in paths] or ["."]))
+        flags, paths = options(args, set())
+        forced = bool({"-f", "--force"} & {f for f, _ in flags})    # then files that git ignores go in too
+        state.staged.append((cwd, [p.text for p in paths] or ["."], forced))
     elif sub in ("checkout", "switch"):
         flags, rest = options(args, {"-b", "-B", "-c", "-C", "--orphan", "--create"})
         made = next((w.text for _, w in flags if w), None)
@@ -974,18 +975,20 @@ def brings_local(args, cwd, usual="HEAD"):
     return not ref.startswith(("HEAD", "@", *(f"{r}/" for r in opened))) and resolves(cwd, ref)
 
 
-def coming_files(cwd, paths, state):
+def coming_files(cwd, paths, forced, state):
     """Files this same command writes and then commits: [(name, new text)]. git can't show them yet."""
     top = os.path.realpath((git(cwd, "rev-parse", "--show-toplevel") or "").strip() or cwd)
-    wanted = [os.path.realpath(os.path.join(cwd, p)) for p in paths]
+    def under(real, names):
+        full = [os.path.realpath(os.path.join(cwd, n)) for n in names]
+        return any(real == w or real.startswith(w.rstrip("/") + "/") or fnmatch.fnmatch(real, w) for w in full)
+
     out = []
     for path, text in state.files.items():
         real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
         name = os.path.relpath(real, top)
-        if name.startswith("..") or not any(
-                real == w or real.startswith(w.rstrip("/") + "/") or fnmatch.fnmatch(real, w) for w in wanted):
+        if name.startswith("..") or not under(real, paths):
             continue
-        if git(cwd, "check-ignore", "-q", "--", real) is not None:
+        if not under(real, forced) and git(cwd, "check-ignore", "-q", "--", real) is not None:
             continue
         if text is UNKNOWN:
             state.run["changed"] = True
@@ -1014,7 +1017,8 @@ def git_message(cmd, sub, args, cwd, state):
         base = ["diff", "--no-color", "--no-ext-diff", "-U0"]
         # A new repository has no HEAD before its first commit: compare with git's empty tree then.
         head = "HEAD" if resolves(cwd, "HEAD") else (git(cwd, "hash-object", "-t", "tree", os.devnull) or "HEAD").strip()
-        added = [p for c, ps in state.staged if c == cwd for p in ps]
+        added = [p for c, ps, _ in state.staged if c == cwd for p in ps]
+        forced = [p for c, ps, force in state.staged if c == cwd and force for p in ps]
         if "-a" in names or "--all" in names:
             post.diffs.append(base + [head])
         elif paths:
@@ -1024,8 +1028,10 @@ def git_message(cmd, sub, args, cwd, state):
         if added:                                                   # `git add x && git commit` in one command
             post.diffs.append(base + [head, "--"] + added)
             post.diffs.append(["ls-files", "-z", "--others", "--exclude-standard", "--"] + added)
+        if forced:                                                  # `git add -f` takes the ignored ones as well
+            post.diffs.append(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--"] + forced)
         everything = [(git(cwd, "rev-parse", "--show-toplevel") or "").strip() or "."] if names & {"-a", "--all"} else []
-        post.files = coming_files(cwd, added + [p.text for p in paths] + everything, state)
+        post.files = coming_files(cwd, added + [p.text for p in paths] + everything, forced, state)
         state.run["unseen"] |= state.run["changed"]
     if post.texts or post.unread or post.diffs or post.files:
         state.found.append(post)
@@ -1039,6 +1045,13 @@ def already_out(rem, slug):
         if s and (slug and s.lower() == slug.lower() or visibility(s) == "public"):
             out.append(f"--remotes={name}")
     return out
+
+
+def commits_leave(post, state):
+    """A commit made earlier in this command goes where this push or pull request goes."""
+    for p in state.found:
+        if p.cwd == post.cwd and not p.leaves and (post.slug in (None, "?") or visibility(post.slug) != "private"):
+            p.slug, p.leaves = post.slug, True
 
 
 def git_push(args, cwd, state, moved=False):
@@ -1103,9 +1116,7 @@ def git_push(args, cwd, state, moved=False):
         if state.kinds[name] in kinds:
             post.add("the branch or tag name", name)
             heads.append(start)
-    for p in state.found:                                           # a commit made in this command goes where this goes
-        if p.cwd == cwd and not p.leaves and (post.slug in (None, "?") or visibility(post.slug) != "private"):
-            p.slug, p.leaves = post.slug, True
+    commits_leave(post, state)
     if not cwd and post.slug not in (None, "?") and visibility(post.slug) == "public":
         post.unread.append("the folder it runs in, and so its commits,")
     elif not cwd:
@@ -1280,6 +1291,7 @@ def pr_commits(post, flags, state):
     head = given.get("-H", given.get("--head", "")).split(":")[-1]
     if not head and not elsewhere:
         post.add("the branch name", (state.branch or git(cwd, "symbolic-ref", "--short", "HEAD") or "").strip())
+        commits_leave(post, state)
         post.unpushed([state.head], already_out(rem, post.slug), state)
     if filled:
         base = given.get("-B", given.get("--base"))
