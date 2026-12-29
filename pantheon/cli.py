@@ -1380,14 +1380,14 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         if base_conf.execution != execution_tier:
             _note(
                 f"this repo's gate.conf asks for execution={base_conf.execution}. That only counts when you type "
-                "it, so this review runs readonly. Pass --execution trusted if you trust this repo and the change."
+                "it, so this review runs readonly. Type --execution trusted yourself if you trust the change."
             )
     if provider != "claude":
         if execution_tier != "trusted":
             _die(
                 f"the '{provider}' lane can't be limited to this repo: its agent may read other files on this "
-                "machine and run commands. Pass --execution trusted to run it anyway, on a change you trust, "
-                "or use --provider claude"
+                "machine and run commands. It runs only when you type --execution trusted yourself, for a change you "
+                "trust. Or use --provider claude"
             )
         _note(f"warning: the '{provider}' lane is not limited to this repo. Don't use it on a change you don't trust.")
 

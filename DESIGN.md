@@ -345,7 +345,7 @@ base_branch=main         # merge base for the review diff
 rules_file=REVIEW_RULES.md
 spec_file=DESIGN.md      # governing spec, Apollo-only context; he's told when it's missing; empty disables
 agents=artemis apollo    # panel for the standard gate
-execution=readonly       # readonly (default) or trusted — see "Security posture"
+execution=readonly       # the only tier this file can choose; trusted has to be typed — see "Security posture"
 ```
 
 ## Security posture
@@ -494,8 +494,9 @@ history, not here — a contract describes what's true now, not how it got that 
   claim of completeness; the mitigation this control provides is closing the links in the chain
   that were ours to close, not eliminating the class.
 - **Tiered tool execution — read-only by default.** Every provider invocation's tool set is
-  scoped by an `execution` setting: `readonly` (the default — `gate.conf`'s `execution=`, the
-  CLI's `--execution` flag, or `action.yml`'s `execution` input) pre-approves exactly one Bash
+  scoped by an `execution` setting: `readonly` (the default) or `trusted`. Only the CLI's `--execution
+  trusted` flag or `action.yml`'s `execution` input chooses `trusted`: `execution=trusted` in `gate.conf`
+  prints a reminder and the review runs `readonly`. `readonly` pre-approves exactly one Bash
   permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
   wrapper. Read/Grep/Glob stay inside the checkout and never reach a
   `.git` folder. On the Action they can also open the pinned house-rules and spec files. On the CLI the
@@ -648,9 +649,9 @@ history, not here — a contract describes what's true now, not how it got that 
     on the upstream action's own native protection.
 
     Under `readonly` the action also passes `--tools`, `--strict-mcp-config` and `--setting-sources local`,
-    so the settings of the runner's own user and of the repo don't join the rules above. The reviewers
-    don't get the repo's `CLAUDE.md` either, the same as on the CLI: house rules belong in
-    `REVIEW_RULES.md`.
+    so the settings of the runner's own user don't join the rules above. Of the repo's, only a
+    `.claude/settings.local.json` that the base branch has committed is still read. The reviewers don't
+    get the repo's `CLAUDE.md` either, the same as on the CLI: house rules belong in `REVIEW_RULES.md`.
 
     Fixtures (`tests/test-action-refs.sh`): `--bare` asserted ABSENT; no step named "Scrub Claude
     auto-discovery surface" exists — and, checked more broadly than just that one step name, the
@@ -665,7 +666,8 @@ history, not here — a contract describes what's true now, not how it got that 
   `provider=`/`rules_file=`/`spec_file=`/`agents=` resolve from the PR's BASE commit only
   (`pantheon.cli._load_base_pinned_gate_conf` — one `git show`+parse for all five keys alongside
   `execution=`), the identical mechanism and identical `gh pr checkout <n>`-before-invoking-the-CLI
-  trust boundary `execution=`'s own base-pinning closes: a working-tree-sourced `provider=` could
+  trust boundary `execution=`'s own base-pinning closes (that key can only choose
+  `readonly` now): a working-tree-sourced `provider=` could
   point at any known lane, silently swapping WHICH agent CLI's own judgment gates the merge; a
   working-tree-sourced `rules_file=`/`spec_file=` could redirect either key at a path absent at
   base, silently downgrading the base-pinned CONTENT read's own loud "not present" fallback into

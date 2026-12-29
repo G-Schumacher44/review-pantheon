@@ -797,6 +797,7 @@ def test_the_hook_fails_closed() -> None:
         "@{1}",
         "STASH",
         "MERGE_AUTOSTASH",
+        "AUTO_MERGE:x",
         "rebase-merge/autostash:x",
     ],
 )

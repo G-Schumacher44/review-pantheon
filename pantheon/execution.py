@@ -427,14 +427,14 @@ def validate_diff_range(args: Sequence[str], cwd: str | None = None) -> str:
 
 def _is_committed(arg: str) -> bool:
     """False for an argument that names something never committed: the index (``:<path>``), a stash, or
-    the stash that a merge or rebase makes by itself. Reflog entries go too, since ``stash@{1}`` is one.
+    what a merge or rebase saves by itself. Reflog entries go too, since ``stash@{1}`` is one.
     Lowercased because some disks ignore case in a ref's name."""
     revision = arg.partition(":")[0]
     if arg.startswith(":") or "@{" in revision:
         return False
     sides = re.split(r"\.{2,3}", revision)
     names = (re.split(r"[~^]", side.lstrip("^"))[0].rpartition("/")[2].lower() for side in sides)
-    return not any(name in ("stash", "autostash", "merge_autostash") for name in names)
+    return not any(name in ("stash", "autostash", "merge_autostash", "auto_merge") for name in names)
 
 
 def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str]:
