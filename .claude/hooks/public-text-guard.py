@@ -599,7 +599,9 @@ def output_of(cmds, state):
             return state.branch
         got = git(state.cwd, *[a.text for a in args]) if state.cwd and not any(a.unknown for a in args) else None
         return got.strip() if got is not None else None if names else "0"           # otherwise it is a commit's number
-    return "0" if name in SAFE_OUTPUT else None
+    if name == "wc" and any(a.unknown for a in args) or name not in SAFE_OUTPUT:
+        return None
+    return " ".join(["0"] + [a.text for a in args if a.text[:1] != "-"])            # `wc -l FILE` prints the name too
 
 
 def said_by(cmd):
@@ -902,6 +904,11 @@ def git_command(cmd, args, state):
         if t == "-C" and i + 1 < len(args):
             path = os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(args[i + 1].text)))
             cwd = path if os.path.isdir(path) and not args[i + 1].unknown else None
+        elif t.split("=")[0] in ("--git-dir", "--work-tree"):       # another repository: which one isn't followed
+            path = t.partition("=")[2] or (args[i + 1].text if i + 1 < len(args) else "")
+            path = os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(path)))
+            path = os.path.dirname(path) if os.path.basename(path) == ".git" else path
+            cwd = path if os.path.isdir(path) else None
         elif t == "-c" and i + 1 < len(args):                       # settings for this command only: where does it push?
             moved |= bool(re.match(r"(?:remote|url|push|branch)\.", args[i + 1].text, re.I)) or args[i + 1].unknown
         i += 2 if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
@@ -1060,6 +1067,8 @@ def git_push(args, cwd, state, moved=False):
             refs = ["refs/heads/*"]
         if (git(cwd, "config", "--bool", f"remote.{remote}.mirror") or "").strip() == "true":
             names.add("--mirror")
+    if cwd and "--no-follow-tags" not in names and (git(cwd, "config", "--bool", "push.followTags") or "").strip() == "true":
+        names.add("--follow-tags")
     if any("*" in r for r in refs):
         names |= {"--tags" if r.startswith("refs/tags") else "--branches" for r in refs if "*" in r}
         refs = [r for r in refs if "*" not in r] or ["HEAD"]
@@ -1094,7 +1103,9 @@ def git_push(args, cwd, state, moved=False):
     for p in state.found:                                           # a commit made in this command goes where this goes
         if p.cwd == cwd and not p.leaves and (post.slug in (None, "?") or visibility(post.slug) != "private"):
             p.slug, p.leaves = post.slug, True
-    if not cwd:
+    if not cwd and post.slug not in (None, "?") and visibility(post.slug) == "public":
+        post.unread.append("the folder it runs in, and so its commits,")
+    elif not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
         post.unpushed(heads or [state.head], already_out(rem, post.slug), state)
