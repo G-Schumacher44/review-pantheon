@@ -499,8 +499,10 @@ history, not here — a contract describes what's true now, not how it got that 
   scoped by an `execution` setting: `readonly` (the default — `gate.conf`'s `execution=`, the
   CLI's `--execution` flag, or `action.yml`'s `execution` input) restricts Bash to exactly one
   Claude Code permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
-  wrapper. Read/Grep/Glob never reach a `.git` folder, and on the
-  Action they stay inside the checkout, apart from the pinned house-rules and spec files. `trusted`
+  wrapper. Read/Grep/Glob stay inside the checkout and never reach a
+  `.git` folder. On the Action they can also open the pinned house-rules and spec files. On the CLI the
+  operator's own Claude Code settings and MCP servers are left out of the run, since an allowlist only
+  adds to what those already allow (`pantheon.providers._READONLY_ISOLATION_FLAGS`). `trusted`
   restores full Bash, the pre-existing v1 behavior. Reviewing a fork PR's diff means reviewing
   100%-attacker-controlled content; an agent that prompt injection can steer into running an
   arbitrary shell command is a code-execution primitive, not a review gate, so `readonly` is the
@@ -559,10 +561,10 @@ history, not here — a contract describes what's true now, not how it got that 
     every prompt-builder) — the persona files themselves stay install-agnostic (rule 4) and can't
     embed a path that differs per install, so the per-run context block is where that
     substitution is told.
-  - Codex, Gemini, and Cursor's provider lanes have no equivalent tool-scoping mechanism in
-    their own CLIs as of v1, so this tiering currently applies to the Claude lane — the only
-    integration-tested one — across both surfaces that invoke it (the CLI, the Action); that gap
-    is disclosed, not silently assumed closed.
+  - This tiering applies to the Claude lane only, the one integration-tested lane, on both surfaces
+    that invoke it (the CLI, the Action). The Codex, Gemini and Cursor lanes run with whatever limits
+    that tool and the operator's settings for it impose; `pantheon` sets none and prints a warning
+    before it runs one.
   - **What the wrapper closes today, in full: `pantheon/execution.py`'s own module docstring**
     is the single canonical enumeration (every git config key, attribute, or environment
     variable that names an executable or a write target, checked against git's own docs for
@@ -570,10 +572,8 @@ history, not here — a contract describes what's true now, not how it got that 
     vector → neutralization → verification status). Read that module directly rather than
     duplicating the table here.
 - **Provider processes launch from a neutral cwd, never the repo checkout — the CLI (Python)
-  lane.** *(It is a config-discovery boundary, NOT a read boundary: on this lane `Read`/`Grep`/`Glob` are
-  kept out of `.git` folders only, and the prompt deliberately hands the agent the checkout's absolute path to reach
-  the repo with. Reading it as a read confinement is the wrong inference and SECURITY.md once
-  made it.)* (The Action surface gets the identical protection through a DIFFERENT mechanism,
+  lane.** *(It is a config-discovery boundary, not what limits reads: the scoped `Read` rule above
+  does that.)* (The Action surface gets the identical protection through a DIFFERENT mechanism,
   since a `uses:` step can't be cwd-relocated — see "The Action surface closes the identical
   vector too" below.) `--allowedTools`/the read-only wrapper scope what a provider CLI's *tool
   calls* can do, but a provider CLI's own STARTUP also auto-discovers repo-local configuration

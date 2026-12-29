@@ -67,9 +67,9 @@ WRAPPER_PATH="/opt/review-pantheon/venv/bin/pantheon-git-readonly"
 # ---------------------------------------------------------------------------
 section "Part A: pantheon.execution.allowed_tools_for / validate_execution / execution_context_note"
 
-readonly_tools="$(pycall "execution.allowed_tools_for('readonly', '$WRAPPER_PATH')")"
-if [[ "$readonly_tools" == "Read,Grep,Glob,Bash($WRAPPER_PATH *)" ]]; then
-  pass "allowed_tools_for readonly: routes Bash through the wrapper path, Read/Grep/Glob unrestricted"
+readonly_tools="$(pycall "execution.allowed_tools_for('readonly', '$WRAPPER_PATH', '/srv/repo')")"
+if [[ "$readonly_tools" == "Read(//srv/repo/**),Bash($WRAPPER_PATH *)" ]]; then
+  pass "allowed_tools_for readonly: routes Bash through the wrapper path, reads stay inside the repo"
 else
   fail "allowed_tools_for readonly: unexpected value '$readonly_tools'"
 fi
@@ -155,7 +155,7 @@ else
   fail "disallowed_tools_for <unrecognized>: did not fail safe to readonly"
 fi
 
-fallback_tools="$(pycall "execution.allowed_tools_for('bogus-tier', '$WRAPPER_PATH')")"
+fallback_tools="$(pycall "execution.allowed_tools_for('bogus-tier', '$WRAPPER_PATH', '/srv/repo')")"
 if [[ "$fallback_tools" == "$readonly_tools" ]]; then
   pass "allowed_tools_for <unrecognized>: fails safe to the readonly value, not open"
 else
