@@ -267,7 +267,7 @@ back. The persona's instructions stay in the `pantheon` package, and there is on
 limits. `install.sh` generates every entry, taking the name and description from `agents/*.md`
 (rule 4), and stamps a `GENERATED` header on top.
 
-`install.sh` replaces a file that 0.5.1 or earlier installed if nobody has edited it. It leaves every
+`install.sh` replaces a file that an earlier release installed if nobody has edited it. It leaves every
 other file that differs alone and lists it, so delete those yourself and re-run it.
 
 Per-tool support is tiered honestly, not uniformly:

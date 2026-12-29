@@ -545,6 +545,28 @@ for scope in repo user; do
 done
 
 # ---------------------------------------------------------------------------
+# 6c. A later release can replace what this one installs: every file the tool flags write is on
+#     install.sh's REPLACEABLE list.
+# ---------------------------------------------------------------------------
+T6C="$(mktemp -d)" || { echo "FATAL: mktemp -d failed" >&2; exit 1; }
+[ -n "$T6C" ] || { echo "FATAL: empty scratch dir" >&2; exit 1; }
+"$INSTALL" "$T6C" --claude --cursor --codex --gemini >/dev/null 2>&1
+REPLACEABLE_LIST="$(sed -n '/^REPLACEABLE="/,/"$/p' "$INSTALL")"
+INSTALLED=0
+MISSING=""
+while IFS= read -r file; do
+  INSTALLED=$((INSTALLED + 1))
+  sum="$(cksum < "$file" | awk '{ print $1 ":" $2 }')"
+  grep -qF " $sum " <<<" $(tr '\n' ' ' <<<"$REPLACEABLE_LIST")" || MISSING+=" $sum (${file#"$T6C"/})"
+done < <(find "$T6C/.claude" "$T6C/.cursor" "$T6C/.agents" "$T6C/.gemini" -type f)
+if [[ "$INSTALLED" -gt 0 && -z "$MISSING" ]]; then
+  pass "upgrade: a later release can replace all $INSTALLED files the tool flags install"
+else
+  fail "upgrade: $INSTALLED files installed; add these to REPLACEABLE in install.sh:$MISSING"
+fi
+rm -rf "$T6C"
+
+# ---------------------------------------------------------------------------
 # 7. --user — installs the per-tool projections at USER level ($HOME) instead
 #    of into a target repo: no gate files, no target-repo argument, requires
 #    at least one tool flag. HOME is overridden per-invocation
