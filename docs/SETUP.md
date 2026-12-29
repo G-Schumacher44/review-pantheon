@@ -63,7 +63,7 @@ Code that's all five personas, the four canonical skills (`gate`, `counsel`, `sp
 tools get their own best-effort per-tool entries (see DESIGN.md). They need the `pantheon` CLI, 0.5.2
 or newer. Idempotent — see
 `install.sh`'s own header comment and the README's [Quick start](../README.md#quick-start).
-A re-run refreshes the generated workflow, and the agent, skill and command files that 0.5.1 or earlier
+A re-run refreshes the generated workflow, and the agent, skill and command files that an earlier release
 installed for `--claude`, `--cursor`, `--codex` or `--gemini`, unless you edited them. It never overwrites
 any other file that differs from the shipped one. It lists those, so delete them and re-run to get the
 new versions.
