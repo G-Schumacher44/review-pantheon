@@ -16,7 +16,8 @@ Most AI code review collapses two different jobs into one pass. This system spli
 
 - **The hunter (Artemis)** reviews the change itself: correctness risks, untested failure
   paths, shortcuts, rule violations. She assumes nothing works until the code shows it does.
-- **The verifier (Apollo)** audits the *claim* of completed work: re-runs stated verification,
+- **The verifier (Apollo)** audits the *claim* of completed work: re-runs stated verification
+  when the tier allows it (under `readonly`, the default, he marks such claims unverified instead),
   diffs what was claimed against what git actually shows, checks required records were written.
   He assumes nothing was done until evidence shows it was. When a governing spec file is named
   in his run context, he also checks the delivered change against the sections of it relevant
@@ -174,10 +175,7 @@ reasons, and only one of them is schema-checked:
   policed after the fact; the test that replaced #28's byte-identity comparison asserts the
   derivation command's exact shape, its byte-identical output, and — negative-controlled both
   ways — that a planted hostile `pantheon/providers.py` in a consumer-checkout cwd is imported
-  by the UNpinned shape and ignored by the shipped one (tests/test_providers.py). History: this
-  was once three copies — the third lived inline in the vendored `action/review.yml`, drifted a
-  revision behind because a name-based search couldn't see it, and was deleted with that whole
-  file in issue #36; issue #32 then collapsed the remaining pair to this single constant.
+  by the UNpinned shape and ignored by the shipped one (tests/test_providers.py).
 
   **That schema may never be stricter than the decider.** A schema that rejects a verdict
   `decide()` would have accepted fails closed in the wrong direction: the run surfaces as
@@ -256,34 +254,31 @@ of a persona.
 
 ## Generated per-tool projections (interactive/editor targets)
 
-The provider lanes above run the gate agents (Artemis, Apollo) headless, in CI or from
-`pantheon gate`. The counsel agents (Socrates, Diogenes, Plato) live earlier — in the human loop,
-during planning and design — which means they need to be invocable *inside* a coding-agent
-session, in whatever convention that tool's editor or CLI actually supports. `install.sh`'s
-`--claude`/`--cursor`/`--codex`/`--gemini` flags generate that per-tool artifact at install
-time.
+The provider lanes above run the personas headless, in CI or from `pantheon gate`. The counsel agents
+(Socrates, Diogenes, Plato) live earlier — in the human loop, during planning and design — so you
+should be able to ask for one from inside a coding-agent session, in whatever convention that tool's
+editor or CLI actually supports. `install.sh`'s `--claude`/`--cursor`/`--codex`/`--gemini` flags
+generate that per-tool entry at install time.
 
-This looks, on its face, like the thing rule 4 forbids — a persona's content ending up in more
-than one file. It isn't the same failure, because it isn't the same axis: rule 4 exists to stop
-*hand-maintained* copies from drifting apart, one edited and the other forgotten. Every file
-these flags write is mechanically derived from `agents/*.md` by `install.sh` at install time —
-frontmatter stripped or reshaped to the target tool's schema, the persona body embedded
-verbatim or referenced, and a `GENERATED — do not edit, re-run install` header stamped on top.
-There is exactly one place a human edits persona content — `agents/<name>.md` — and every
-projection is regenerated from it, never hand-edited independently. That's generation, not
-duplication: the artifact repeats, the source of truth doesn't.
+**An entry starts the review. It never is the review.** A persona that runs inside a session works with
+that session's permissions, whatever its own file says, so nothing here could hold it to the readonly
+tier. Each entry therefore tells the session to run `pantheon`, 0.5.2 or newer, and to show what comes
+back. The persona's instructions stay in the `pantheon` package, and there is one implementation of the
+limits. `install.sh` generates every entry, taking the name and description from `agents/*.md`
+(rule 4), and stamps a `GENERATED` header on top.
+
+`install.sh` replaces a file that 0.5.1 or earlier installed if nobody has edited it. It leaves every
+other file that differs alone and lists it, so delete those yourself and re-run it.
 
 Per-tool support is tiered honestly, not uniformly:
 
-- **Claude Code (`--claude`)** — first-class. The persona files are already valid Claude Code
-  subagent format (YAML frontmatter + body), so they're copied verbatim into
-  `.claude/agents/`. Four canonical skills — `skills/{gate,counsel,spec-driven,design-contract}/SKILL.md`,
-  the single hand-maintained source, the same rule-4 shape applied to skills instead of personas —
-  are copied verbatim into `.claude/skills/<name>/SKILL.md`. A generated `/counsel` command
-  (`.claude/commands/counsel.md`) wraps Socrates, Diogenes, and Plato into one invocation that
-  runs Socrates first on an open decision, the other two on a proposed shape, and synthesizes
-  their verdicts; a generated `/gate` command (`.claude/commands/gate.md`) thin-invokes the
-  installed `gate` skill.
+- **Claude Code (`--claude`)** — first-class. One subagent per persona goes in `.claude/agents/`. Four
+  canonical skills — `skills/{gate,counsel,spec-driven,design-contract}/SKILL.md`, the single
+  hand-maintained source, the same rule-4 shape applied to skills instead of personas — are copied
+  verbatim into `.claude/skills/<name>/SKILL.md`. A generated `/counsel` command
+  (`.claude/commands/counsel.md`) runs `pantheon counsel` and synthesizes the three verdicts; for a
+  plan that isn't committed yet, it commits it in a temporary worktree first. A generated `/gate`
+  command (`.claude/commands/gate.md`) thin-invokes the installed `gate` skill.
 - **Cursor, Codex, Gemini (`--cursor`/`--codex`/`--gemini`)** — best-effort, same posture the
   provider lanes already take with unverified CLIs: each tool's repo-level custom-command (or
   closest equivalent) convention was checked against that tool's own current official docs
@@ -297,19 +292,20 @@ Per-tool support is tiered honestly, not uniformly:
 
 | Tool | What's generated | Status |
 |---|---|---|
-| **Claude Code** (`--claude`) | All five personas copied verbatim into `.claude/agents/`; the four canonical skills (`gate`, `counsel`, `spec-driven`, `design-contract`) copied verbatim into `.claude/skills/<name>/`; a generated `/counsel` command (`.claude/commands/counsel.md`) that runs Socrates first, then Diogenes + Plato, and synthesizes the verdicts; a generated `/gate` command (`.claude/commands/gate.md`) that thin-invokes the `gate` skill. | **Verified, first-class.** The personas are already this format; skills follow the documented [Skills](https://code.claude.com/docs/en/skills) `SKILL.md` convention (`.claude/skills/<name>/SKILL.md`, project or user scope); `/counsel` and `/gate` follow the documented [slash-command](https://docs.claude.com/en/docs/claude-code/slash-commands) convention. |
-| **Cursor** (`--cursor`) | All five personas as native subagents, `.cursor/agents/*.md` (frontmatter adapted to Cursor's schema). | **Verified against current official docs** ([cursor.com/docs/subagents](https://cursor.com/docs/subagents), Cursor 2.4+). Best-effort: not integration-tested against a live Cursor install in this repo's CI. |
-| **Codex CLI** (`--codex`) | All five personas as Codex Skills, `.agents/skills/<name>/SKILL.md`. | **Verified against current official docs** ([developers.openai.com/codex/skills](https://developers.openai.com/codex/skills)). Codex has no repo-level "custom command" convention, so Skills is used instead of inventing one. Best-effort: not integration-tested against a live Codex install. |
-| **Gemini CLI** (`--gemini`) | All five personas as custom commands, `.gemini/commands/<name>.toml`. | **Verified against official docs** ([custom-commands.md](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md)). Best-effort: not integration-tested against a live Gemini CLI install. |
+| **Claude Code** (`--claude`) | A subagent per persona in `.claude/agents/`; the four canonical skills (`gate`, `counsel`, `spec-driven`, `design-contract`) copied verbatim into `.claude/skills/<name>/`; a generated `/counsel` command (`.claude/commands/counsel.md`) that runs `pantheon counsel` and synthesizes the verdicts; a generated `/gate` command (`.claude/commands/gate.md`) that thin-invokes the `gate` skill. | **Verified, first-class.** Subagents follow the documented [subagent](https://code.claude.com/docs/en/sub-agents) format; skills follow the documented [Skills](https://code.claude.com/docs/en/skills) `SKILL.md` convention (`.claude/skills/<name>/SKILL.md`, project or user scope); `/counsel` and `/gate` follow the documented [slash-command](https://docs.claude.com/en/docs/claude-code/slash-commands) convention. |
+| **Cursor** (`--cursor`) | A native subagent per persona, `.cursor/agents/*.md`. | **Verified against current official docs** ([cursor.com/docs/subagents](https://cursor.com/docs/subagents), Cursor 2.4+). Best-effort: not integration-tested against a live Cursor install in this repo's CI. |
+| **Codex CLI** (`--codex`) | A Codex Skill per persona, `.agents/skills/<name>/SKILL.md`. | **Verified against current official docs** ([developers.openai.com/codex/skills](https://developers.openai.com/codex/skills)). Codex has no repo-level "custom command" convention, so Skills is used instead of inventing one. Best-effort: not integration-tested against a live Codex install. |
+| **Gemini CLI** (`--gemini`) | A custom command per persona, `.gemini/commands/<name>.toml`. | **Verified against official docs** ([custom-commands.md](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md)). Best-effort: not integration-tested against a live Gemini CLI install. |
 
-Claude's `/counsel` is the only generated synthesis command — for the other tools, invoke the
-counsel personas individually and reason across their verdicts yourself.
+Claude's `/counsel` is the only generated synthesis command — for the other tools, ask for the
+counsel personas individually and reason across their verdicts yourself. All four need the `pantheon`
+CLI and Claude Code, which `pantheon` runs the review with.
 
 </details>
 
 ## Combined PR comment
 
-Every gate run posts exactly one comment: a bold signal line (🟢 clean pass / 🟡 review notes /
+A gate run posts at most one comment: a bold signal line (🟢 clean pass / 🟡 review notes /
 🟠 NOT GATED, fail-closed / 🔴 blocked) with a one-sentence plain-language read on what that
 means for the merge, a verdict table (one row per agent — a docs-only skip or a same-run
 failure shows up as its own loud row, never silently dropped), then a findings fold: human-
@@ -318,7 +314,9 @@ own one-line summary, an overridden-verdict notice if the blocker invariant fire
 itemized findings (severity badge, `file:line`, the issue, the concrete failure scenario) —
 forced open on red/orange, collapsed otherwise. The raw per-agent verdict JSON still ships,
 nested inside that fold as its own collapsed block, so the machine-readable form is never lost,
-just no longer the primary read. `pantheon.render` is the one implementation of this — invoked
+just no longer the primary read. Nothing is posted for `--branch`, `--dry-run`,
+`post_comment: false` or a draft PR. If posting fails, the CLI exits 1; the action logs a warning and
+its check still follows the verdict. `pantheon.render` is the one implementation of this — invoked
 by `pantheon gate` directly and by `action/lib/combine_verdicts.sh` (the published action's
 renderer), so the CLI surface and the published-action surface read identically by construction,
 not by hand-kept-in-sync wording. Every workflow-file install method (Way A, Way C) is a thin
@@ -347,7 +345,7 @@ base_branch=main         # merge base for the review diff
 rules_file=REVIEW_RULES.md
 spec_file=DESIGN.md      # governing spec, Apollo-only context; he's told when it's missing; empty disables
 agents=artemis apollo    # panel for the standard gate
-execution=readonly       # readonly (default) or trusted — see "Security posture"
+execution=readonly       # the only tier this file can choose; trusted has to be typed — see "Security posture"
 ```
 
 ## Security posture
@@ -357,10 +355,11 @@ read→provenance matrix, tier definitions, the validation surface, and this pro
 limits. Fix-round history (the adversarial-review findings that shaped these rules) lives in git
 history, not here — a contract describes what's true now, not how it got that way.
 
-- **PR metadata validation.** PR number (`^[0-9]+$`), branch names (`^[A-Za-z0-9._/-]+$`), and
-  head/base SHA (hex) are validated before any of them touch a prompt or a shell command on
-  every surface — the CLI (`pantheon.cli`) and the published action (`action.yml`), which every
-  workflow-file install method inherits. Unsafe metadata → UNVERIFIED, not a crash.
+- **PR metadata validation.** The CLI (`pantheon.cli`) validates the PR number (`^[0-9]+$`), branch
+  names (`^[A-Za-z0-9._/-]+$`), and head/base SHA (hex) before any of them touch a prompt or a shell
+  command. The published action (`action.yml`), which every workflow-file install method inherits,
+  validates both SHAs. It takes the PR number from the event, and passes the branch name and title
+  only through env vars, fenced as data in the prompt. Unsafe metadata → UNVERIFIED, not a crash.
 - Model output is never interpolated into shell (`run:`) directly — it travels via files and
   env vars.
 - **Base-SHA-pinned context file reads.** `REVIEW_RULES.md` and the spec file (`DESIGN.md` by
@@ -434,7 +433,8 @@ history, not here — a contract describes what's true now, not how it got that 
   Tracked as a known, accepted gap rather than silently unswept.
 - The consumer's own checkout step (`examples/review-gate.yml`'s `actions/checkout@v4` — the
   Action itself has no checkout step of its own to configure this on) is expected to set
-  `persist-credentials: false`. The Action fails loud (not skip) when its token secret is absent
+  `persist-credentials: false`. That covers the checkout step's own token only (see SECURITY.md's
+  "Blast radius"). The Action fails loud (not skip) when its token secret is absent
   on same-repo runs — the one documented exception is a fork PR: GitHub withholds `secrets.*`
   from a fork-originated `pull_request` run, so the Action detects that case specifically and
   exits 0 with a NOT-GATED notice instead of failing (`action.yml`'s "Assert exactly one auth
@@ -443,10 +443,8 @@ history, not here — a contract describes what's true now, not how it got that 
   SHA — `bbf0250c9672175517039bce8e01e0ec1dfc7b23` (v1.0.298) — read directly from that
   release's own `action.yml`, not assumed or copied from an older version's docs (a moving
   tag, or an unpinned `uses:`, is the thing to avoid here). If you re-pin to a newer release
-  yourself, that's step one of the install checklist (`install.sh`'s printed output and the
-  README quickstart) — the verification step there is "confirm the pinned SHA matches a release
-  you trust," not "guess the interface," since the interface itself is now grounded (see
-  "Published action" below).
+  yourself, confirm that the new SHA matches a release you trust (the README's "Trust capsule" has
+  the command) and re-check that release's `action.yml` for interface changes.
 - The published action passes the workflow token to `claude-code-action` explicitly
   (`github_token: ${{ inputs.github_token }}`), so consumers never need to grant
   `id-token: write` — that permission is only needed for claude-code-action's internal
@@ -496,9 +494,10 @@ history, not here — a contract describes what's true now, not how it got that 
   claim of completeness; the mitigation this control provides is closing the links in the chain
   that were ours to close, not eliminating the class.
 - **Tiered tool execution — read-only by default.** Every provider invocation's tool set is
-  scoped by an `execution` setting: `readonly` (the default — `gate.conf`'s `execution=`, the
-  CLI's `--execution` flag, or `action.yml`'s `execution` input) restricts Bash to exactly one
-  Claude Code permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
+  scoped by an `execution` setting: `readonly` (the default) or `trusted`. Only the CLI's `--execution
+  trusted` flag or `action.yml`'s `execution` input chooses `trusted`: `execution=trusted` in `gate.conf`
+  prints a reminder and the review runs `readonly`. `readonly` pre-approves exactly one Bash
+  permission-rule prefix — a fixed invocation of `pantheon.execution`'s read-only git
   wrapper. Read/Grep/Glob stay inside the checkout and never reach a
   `.git` folder. On the Action they can also open the pinned house-rules and spec files. On the CLI the
   operator's own Claude Code settings and MCP servers are left out of the run, since an allowlist only
@@ -509,15 +508,19 @@ history, not here — a contract describes what's true now, not how it got that 
   default on every surface that invokes a provider — `trusted` is an explicit, documented opt-in
   for own-repo/trusted-author use only, never for reviewing a fork PR you don't control.
   - **The allowlist is only half of it: the built-in bypass is denied too.** Claude Code
-    auto-approves a small built-in set of read commands — `ls`, `cat`, `echo`, `pwd`, `head`,
-    `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and read-only forms of
-    `git` — *before* `--allowedTools` is consulted, in every permission mode including `dontAsk`.
+    auto-approves a built-in set of read commands — `ls`, `cat`, `echo`, `pwd`, `head`,
+    `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and
+    read-only forms of `git` among them — *before* `--allowedTools` is consulted, in every
+    permission mode including `dontAsk`.
     Under `readonly` that is a second path to the checkout that never reaches the wrapper's argv
     validation. `pantheon.execution.disallowed_tools_for()` emits a deny rule per entry in
     `DENIED_BUILTIN_BASH_COMMANDS`, and deny beats allow in Claude Code's own precedence, so each
     of those commands is forced back through a permission decision that `readonly`'s allowlist
-    then fails closed on. `git` is denied deliberately, which forces every git read through the
-    wrapper; the wrapper is invoked by its own absolute path, never a bareword `git`, so the two
+    then fails closed on. The list is the second line. The first is a `PreToolUse` hook, passed with
+    `--settings` on both surfaces (`pantheon.execution.hook_settings_for`): it refuses every Bash call
+    except a single plain call of the wrapper, and refuses that too if it can't run.
+    `git` is denied deliberately, which forces every git read through the wrapper; the wrapper is
+    invoked by its own absolute path, never a bareword `git`, so the two
     prefixes are disjoint by construction and a fixture asserts no deny entry shadows the
     wrapper's own allow entry. Both surfaces read this list from that one function —
     `action.yml` shells out to `pantheon/execution.py disallowed-tools <tier>` rather than
@@ -526,24 +529,26 @@ history, not here — a contract describes what's true now, not how it got that 
     negative control rather than read off the docs: with no deny rule a bare `pwd` runs, and under
     `Bash(pwd *)` it is refused — so the wildcard form already covers the zero-argument
     invocation and an exact-match companion entry would be dead weight.
-  - **Only `pull_request` is permitted, enforced at runtime.** `action.yml`'s first step hard-fails
-    (exit 1, no `if:`, before any checkout-dependent work or model invocation) unless
-    `github.event_name` is exactly `pull_request`. This is an allowlist by design: an earlier
-    draft named the two obviously-dangerous triggers, and review pointed out that
+  - **Triggers are an allowlist, enforced at runtime.** `action.yml`'s first step hard-fails
+    (exit 1, no `if:`, before any checkout-dependent work or model invocation) on anything not
+    allowed. Gate mode permits only `pull_request`. Counsel mode also permits `workflow_dispatch`
+    (see "Counsel mode (the Action)" below). It is an allowlist by design:
     `pull_request_review_comment` and `pull_request_review` also run from the base repository
-    with secrets while carrying a populated `github.event.pull_request` payload — so they passed
-    a blacklist. Enumerating unsafe events means being wrong whenever a new one appears; every
-    step here reads the PR number and base/head SHAs from `github.event.pull_request`, so that
-    context is the only one this action is built for. This is deliberately NOT the same path as the fork-PR NOT-GATED exit, which
+    with secrets while carrying a populated `github.event.pull_request` payload, so a list of
+    unsafe events would have to be complete, and would be wrong whenever a new one appears. This is
+    deliberately NOT the same path as the fork-PR NOT-GATED exit, which
     remains a legitimate exit-0 skip: an ordinary `pull_request` run from a fork has no secrets to
     protect (GitHub withholds them), so review is impossible rather than unsafe. This step covers
     the opposite case — a run that *does* hold secrets over content it should not. See
-    SECURITY.md's "Fork pull requests cannot be gated by this action" for why the `workflow_run`
+    SECURITY.md's "Fork pull requests" for why the `workflow_run`
     shape this refuses is not a working path here regardless of the trigger question.
   - The CLI surface's wrapper ships as part of the `pantheon` package and is resolved via its
     installed console script (`pantheon-git-readonly`) — `pantheon.cli._wrapper_invocation()`
     resolves that script's own absolute path via `pantheon.execution.resolve_console_script`,
-    never `python -m`, so the invocation is immune to a checkout-directory shadow attack.
+    so the invocation is immune to a checkout-directory shadow attack. A raw checkout with no
+    install falls back, with a warning, to `python -m`, which usually can't start inside the
+    provider's environment (it clears `PYTHONPATH`), so agents get no git access. Install the
+    package for live runs.
     `action.yml` reads `pantheon/execution.py` directly from its own checkout
     (`github.action_path`, no vendoring needed — that checkout is review-pantheon's own trusted
     tree, never the reviewed PR's), invoked by its own absolute path with `python3`, same
@@ -563,8 +568,8 @@ history, not here — a contract describes what's true now, not how it got that 
     substitution is told.
   - This tiering applies to the Claude lane only, the one integration-tested lane, on both surfaces
     that invoke it (the CLI, the Action). The Codex, Gemini and Cursor lanes run with whatever limits
-    that tool and the operator's settings for it impose; `pantheon` sets none and prints a warning
-    before it runs one.
+    that tool and the operator's settings for it impose; `pantheon` sets none, so the CLI
+    refuses to run one unless `--execution trusted` is typed.
   - **What the wrapper closes today, in full: `pantheon/execution.py`'s own module docstring**
     is the single canonical enumeration (every git config key, attribute, or environment
     variable that names an executable or a write target, checked against git's own docs for
@@ -588,15 +593,14 @@ history, not here — a contract describes what's true now, not how it got that 
      parameter) — nothing repo-local for a provider's own startup-time scan to find. The agent
      still reaches repo content exclusively through the readonly git wrapper (told the real
      repo root via a fixed `--repo-root` literal baked into its own Bash-tool permission prefix
-     — see `pantheon.cli._wrapper_invocation`) and explicit `Read`/`Grep`/`Glob` calls against
-     the repo root's own advertised absolute path (the prompt's Run-context block).
-  2. **`--bare` is DROPPED on every credential path, not passed at all** — an earlier version of
-     this lane passed it conditionally (present only when an explicit
-     `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` credential was set), but it broke
-     `--json-schema`-driven structured output (issue #26 item 3), so it was removed entirely; see
-     `pantheon.providers._claude`'s own docstring for the full history and evidence. The neutral
-     `cwd` above was always the PRIMARY, unconditional control this whole vector relies on — see
-     that docstring for why dropping `--bare` doesn't reopen it. Codex/Gemini/Cursor have no
+     — see `pantheon.cli._wrapper_invocation`) and `Read`/`Grep`/`Glob` calls on a copy of the
+     repo's tracked files as of the reviewed commit (`pantheon/snapshot.py`), whose absolute path the
+     prompt's Run-context block gives. The copy is made for the run and deleted after it. It has no
+     ignored, untracked or uncommitted files, and no symlinks.
+  2. **`--bare` is not passed, on any credential path.** It breaks `--json-schema`-driven
+     structured output (issue #26 item 3); see `pantheon.providers._claude`'s own docstring for
+     the evidence. The neutral `cwd` above is the PRIMARY, unconditional control this whole vector
+     relies on, and that docstring says why it holds without `--bare`. Codex/Gemini/Cursor have no
      documented equivalent flag as of this writing — a disclosed, honest residual exposure for
      those three best-effort lanes, narrowed (nothing repo-local in a neutral cwd) but not
      eliminated, not silently treated as closed.
@@ -639,32 +643,37 @@ history, not here — a contract describes what's true now, not how it got that 
     CLI's own startup ever reads any of them. Confirmed firing live in this repo's own
     self-check log (`Restoring .claude, .mcp.json, .claude.json, .gitmodules, .ripgreprc,
     CLAUDE.md, CLAUDE.local.md, .husky from origin/dev (PR head is untrusted)`). It contains no
-    hand-rolled scrub step of its own — that shape was tried and reverted (a workspace-mutating
+    hand-rolled scrub step of its own: a workspace-mutating
     step is destructive to a consuming repo's own tracked `.claude/`/`.mcp.json`/`CLAUDE.md`
-    content, the opposite of this action's zero-footprint promise) in favor of relying entirely
+    content, the opposite of this action's zero-footprint promise. It relies entirely
     on the upstream action's own native protection.
 
-    This repository's own base branch carries one such hook, `.claude/hooks/public-text-guard.py`.
-    So during its own reviews that hook runs on the reviewer's tool calls. It changes nothing in
-    the checkout. When a command would publish something, it asks `git` and GitHub what and where,
-    stops text with private details, and keeps repository names and visibility in `~/.cache`.
+    Under `readonly` the action also passes `--tools`, `--strict-mcp-config` and `--setting-sources local`,
+    so the settings of the runner's own user don't join the rules above. Of the repo's, only a
+    `.claude/settings.local.json` that the base branch has committed is still read. The reviewers don't
+    get the repo's `CLAUDE.md` either, the same as on the CLI: house rules belong in `REVIEW_RULES.md`.
+
+    Under `trusted` the repo's settings do load. This repository's own `.claude/settings.json` turns on
+    one hook, `.claude/hooks/public-text-guard.py`, so its `trusted` self-check runs that hook on the
+    reviewer's tool calls, and its `readonly` review doesn't. The hook changes nothing in the checkout.
+    When a command would publish something, it asks `git` and GitHub what and where, stops text with
+    private details, and keeps repository names and visibility in `~/.cache`.
 
     Fixtures (`tests/test-action-refs.sh`): `--bare` asserted ABSENT; no step named "Scrub Claude
     auto-discovery surface" exists — and, checked more broadly than just that one step name, the
     file contains no LIVE (non-comment) recursive `rm` targeting `.mcp.json`/`.claude`/`CLAUDE.md`
     anywhere at all (the actual invariant that matters: adopter content must never be deleted by
-    this repo's own code), mutation-tested live before relying on it. Honest limit of what's locally
-    reproducible, stated plainly: this repo cannot live-verify `claude-code-action`'s own
-    `restoreConfigFromBase` behavior against a real GitHub Actions runner from its own CI (can't
-    integration-test the published action until this repo is public — see "Published action"
-    section); that rests on the pinned source itself AND this repo's own live self-check run's
+    this repo's own code), mutation-tested live before relying on it. Honest limit, stated
+    plainly: no test here asserts `claude-code-action`'s own `restoreConfigFromBase` behavior;
+    that rests on the pinned source itself AND this repo's own live self-check run's
     console output, the same evidentiary bar every other flag/mechanism claim in this section
     already holds to.
 - **Every `gate.conf` key that shapes gate BEHAVIOR is base-pinned, not just `execution=`.**
   `provider=`/`rules_file=`/`spec_file=`/`agents=` resolve from the PR's BASE commit only
   (`pantheon.cli._load_base_pinned_gate_conf` — one `git show`+parse for all five keys alongside
   `execution=`), the identical mechanism and identical `gh pr checkout <n>`-before-invoking-the-CLI
-  trust boundary `execution=`'s own base-pinning closes: a working-tree-sourced `provider=` could
+  trust boundary `execution=`'s own base-pinning closes (that key can only choose
+  `readonly` now): a working-tree-sourced `provider=` could
   point at any known lane, silently swapping WHICH agent CLI's own judgment gates the merge; a
   working-tree-sourced `rules_file=`/`spec_file=` could redirect either key at a path absent at
   base, silently downgrading the base-pinned CONTENT read's own loud "not present" fallback into
@@ -700,7 +709,8 @@ history, not here — a contract describes what's true now, not how it got that 
 ## Follow-up mode (CLI surface only)
 
 Re-reviewing a PR after new commits reviews `last_reviewed_sha..head`, and the prompt tells the
-agent to read its own prior PR comment instead of re-auditing from scratch. Reviewed SHAs are
+agent to read its own prior PR comment instead of re-auditing from scratch. Under `readonly` the
+agent has no way to fetch that comment, so the review covers only the new commits. Reviewed SHAs are
 tracked in `.review-gate-state.json` (bootstraps empty; git-ignored only via the `install.sh`
 Way-A path — see [CLI.md](docs/CLI.md#the-state--follow-up-model) for the other install paths),
 written by `pantheon.state.update_state()` **only for a green or yellow overall outcome** — a red
@@ -737,10 +747,10 @@ Only three things differ. Everything else is the same code path:
 
 **`base_sha` anchors to the base branch TIP on both lanes.** This is load-bearing and is the one
 place a naive implementation goes wrong: `base_sha` is what every base-pinned read resolves
-against — `gate.conf`'s `execution=`/`provider=`/`agents=`, `REVIEW_RULES.md`, the spec, the
-personas. Anchoring it to the merge-base instead would gate a branch cut *before* the base
-tightened its policy under the **stale, weaker** policy — a branch old enough to predate
-`execution=readonly` would launch its agents with full trusted Bash. Note the honest limit:
+against — `gate.conf`'s `execution=`/`provider=`/`agents=`, `REVIEW_RULES.md` and the spec.
+(Personas come from the installed package.) Anchoring it to the merge-base instead would gate a
+branch cut *before* the base tightened its policy under the **stale, weaker** policy — a branch old enough
+to predate a house rule would be reviewed without it. Note the honest limit:
 `--branch` never fetches, so this is the LOCAL `origin/BASE` as of your last fetch — run
 `git fetch` first if the base has moved. The diff still uses
 merge-base semantics (three-dot), so a review covers what the branch changed rather than what the
@@ -752,10 +762,10 @@ Two fail-closed refusals are specific to `--branch`:
 - **`origin/BASE` missing locally** — fetch it or name the right base. It never silently diffs
   against a different base.
 
-Honest limit: "this gate reads commits, not the dirty tree" describes the DIFF only. Agents
-receive the repo root and can `Read`/`Grep` the working tree directly, so an uncommitted edit can
-influence a verdict stamped with a `head_sha` that does not contain it. `--branch` warns loudly
-when the tree is dirty rather than refusing, since reviewing mid-edit is sometimes deliberate.
+This gate reads commits, not the dirty tree. `--branch` warns loudly when the tree is dirty rather than
+refusing, since reviewing mid-edit is sometimes deliberate. Under `trusted` the agents work in the tree
+itself, so there an uncommitted edit can influence a verdict stamped with a `head_sha` that does not
+contain it.
 
 ## Surface differences
 
@@ -765,10 +775,10 @@ identical tools. Differences are intentional, not oversights:
 | | CLI (`pantheon gate`) | GitHub Action (`action.yml`) |
 |---|---|---|
 | Follow-up mode | Yes — incremental diff since last reviewed SHA (see above). | No — re-reviews the full diff on every push; no state persisted between runs. |
-| Configuration | `gate.conf` (provider, model, base branch, rules file, agent list, execution tier). | Explicit `with:` inputs (`agents`, `personas_path`, `rules_file`, `spec_file`, `model`, `execution`) — operator-typed in the consuming workflow, never PR content; every workflow-file install method (Way A, Way C) inherits this same input surface, since both are thin callers of this one file. |
+| Configuration | `gate.conf` (provider, model, base branch, rules file, agent list, execution tier). | Explicit `with:` inputs (`mode`, `agents`, `personas_path`, `rules_file`, `spec_file`, `model`, `execution`, `post_comment`, and the token inputs) — operator-typed in the consuming workflow, never PR content; every workflow-file install method (Way A, Way C) inherits this same input surface, since both are thin callers of this one file. |
 | Provider choice | Pluggable lane (`--provider`, `pantheon.providers`); Claude is the only integration-tested one. | Claude only, via `anthropics/claude-code-action`. |
 | Draft handling | Detects `isDraft` via `gh pr view`; exits 0, prints `DRAFT — not reviewed, nothing posted` to stdout, posts nothing. | Job-level `if: github.event.pull_request.draft == false` skips the run entirely; nothing posted. Same outcome (no review, no comment), different mechanism. |
-| Rules/spec file provenance | Base-SHA-pinned (`git show <base-sha>:<path>`) — see "Security posture" above. | Base-SHA-pinned into `$RUNNER_TEMP` — the "Build prompt" step (`action/lib/build_prompt.sh`) resolves rules/spec CONTENT the same way the "Resolve gate scripts (base-pinned)" step resolves the persona/pantheon-verdict trio. |
+| Rules/spec file provenance | Base-SHA-pinned (`git show <base-sha>:<path>`) — see "Security posture" above. | Base-SHA-pinned into `$RUNNER_TEMP` — the "Resolve gate configuration" step resolves rules, spec and `personas_path` content; the "Build prompt" steps (`action/lib/build_prompt.sh`) only read the result. |
 | Persona / verdict-decider provenance | N/A — always this repo's own installed `agents/` and `pantheon` package; the target repo never supplies these on the CLI surface. | The published `action.yml` reads `$ACTION_PATH/agents` and `$ACTION_PATH/pantheon/verdict.py` by default (this repo's own trusted checkout), base-pinned into `$RUNNER_TEMP` when `personas_path` opts into reading from the target repo instead. |
 | Provider startup config-discovery protection | Neutral cwd (a scratch directory `pantheon.cli` owns, never the checkout) — three layers, see "Security posture" above. `--bare` is DROPPED entirely, on every credential path — it broke `--json-schema`-driven structured output, so the neutral cwd is the sole, unconditional control (see `pantheon.providers._claude`'s own docstring). | No cwd relocation available (a `uses:` step can't take a working-directory override), and NO `--bare` either (empirically breaks `--json-schema`/`structured_output` on this Action lane). Closes the vector with ZERO workspace mutation of this repo's own instead: `anthropics/claude-code-action`'s own pinned source (`src/entrypoints/run.ts`, the exact SHA this surface trusts) already restores `.claude`/`.mcp.json`/`CLAUDE.md`/etc. from the PR's base branch, unconditionally, before the CLI's own startup ever reads them — confirmed firing live in this repo's own self-check log. See "Security posture" above, "The Action surface closes the identical vector too", for the full writeup. |
 
@@ -878,8 +888,9 @@ already has the Action wired, not just a local `claude` CLI session.
   The config-resolution and counsel per-agent prompt-building steps each write an explicit
   `resolve_ok`/`build_ok` flag as the LAST line of their own script (unreachable if anything above
   it failed, since every step runs under `set -euo pipefail`); each `Run <agent>` step's `if:`
-  requires both flags literally equal `'true'`, not just that auth succeeded. The one thing this
-  carve-out does NOT reach is the
+  requires both flags literally equal `'true'`, not just that auth succeeded. This
+  carve-out does NOT reach the setup checks: a missing or doubled auth input, or an unsafe SHA in the
+  event, still fails the job. Nor does it reach the
   trigger-allowlist step itself: refusing a dangerous trigger (anything that is not `pull_request`,
   or `workflow_dispatch` under counsel mode) is a security control, not a review outcome, and stays
   a hard failure in both modes — softening it would reopen exactly the fork-secret-exposure class
@@ -887,14 +898,11 @@ already has the Action wired, not just a local `claude` CLI session.
   step still fails the job on red/unverified, counsel mode's equivalent step only logs the overall
   signal and always exits 0.
 
-**Honest limitation:** this action can't be integration-tested end-to-end — a real `uses:
-G-Schumacher44/review-pantheon@v1` invocation against a real PR — until this repo is public on
-GitHub (a private repo's actions aren't resolvable via a bare `owner/repo@ref` reference from
-another repo without extra token plumbing this project doesn't want to require). Until then,
-`.github/workflows/ci.yml`'s `composite-action-self-check` job covers what CAN be verified
-without that: `action.yml` and `examples/*.yml` parse as YAML, every file `action.yml`
-references under `github.action_path` actually exists, and the embedded/added shell scripts
-pass `bash -n` and shellcheck.
+**What CI covers.** `.github/workflows/ci.yml`'s `composite-action-self-check` job checks that
+`action.yml` and `examples/*.yml` parse as YAML and that every file `action.yml` references under
+`github.action_path` actually exists. On a PR with the token secret present, it also runs the action
+live against that PR (`uses: ./`). `.github/workflows/review-gate.yml` runs the released `@v1` on this
+repo's own PRs. Fork PRs get no secret, so they get the static checks only.
 
 ## Deliberately absent
 
@@ -934,6 +942,7 @@ pantheon/                  the CLI — `pantheon gate`/`pantheon counsel`, stdli
                              verdict.py    the ONE verdict-decision implementation, called by
                                            the CLI and the Action surface
                              evidence.py   did the run open the change ("Evidence of a review")
+                             snapshot.py   the copy of the repo a readonly review reads
                              specs.py      which specs Apollo is given ("Apollo's specs")
                              render.py     the combined-PR-comment renderer
                              jqjson.py     the one jq-compatible JSON parse/serialize boundary
@@ -948,9 +957,11 @@ skills/                    four canonical Claude Code skills (gate, counsel, spe
                            design-contract) — the single hand-maintained source, same shape as
                            agents/ under rule 4; install.sh --claude copies them verbatim into
                            .claude/skills/<name>/SKILL.md, never regenerated
-action/lib/                shared shell helpers for action.yml (build_prompt.sh,
-                           combine_verdicts.sh, git-readonly.sh) — combine_verdicts.sh invokes
-                           `pantheon.render`
+action/lib/                shared helpers for action.yml (build_prompt.sh,
+                           execution_context_note.py, the driver build_prompt.sh calls for the
+                           execution-tier note, git-readonly.sh, decide.sh, which the five
+                           decide steps share, and combine_verdicts.sh) —
+                           combine_verdicts.sh invokes `pantheon.render`
                            by its own absolute path (relative to this action's own checkout,
                            safe because the published action ships this whole repo). Before
                            issue #36, the vendored action/review.yml kept its own prompt-build
@@ -987,7 +998,7 @@ sync-wiki.py                regenerates the GitHub wiki as a read-only projectio
                            `contents: write`) re-renders it after every push to dev — hand edits
                            to the wiki are overwritten on the next sync
 .github/workflows/release.yml  tag-push (`v*.*.*`, strict-semver-validated) release gate: re-
-                           runs ci.yml's lint-and-test suite pinned at the tag, builds the
+                           runs most of ci.yml's lint-and-test suite pinned at the tag, builds the
                            versioned surface tarball + SHA256SUMS and publishes both as a
                            GitHub Release, then publishes the sdist/wheel to PyPI via the
                            trusted-publisher OIDC exchange (publish-pypi job, `id-token: write`,

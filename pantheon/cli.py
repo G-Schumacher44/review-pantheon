@@ -30,10 +30,8 @@ lookup kept as a fallback for a raw checkout run via ``PYTHONPATH`` (no install 
 Every JSON parse/serialize in this module goes through ``pantheon.jqjson`` — this module's own
 "JSON boundary" — never Python's own ``json`` module directly.
 
-Fixture suites: tests/test-prompt-assembly.sh (a black-box equivalent,
-tests/test-prompt-assembly-python.sh, exercises this module's prompt-assembly path via
-``--dry-run``), tests/test-execution-tier.sh (its CLI-wiring parts B/C/D/E/G — this module is
-what Slice 3's own migration exam deferred those to), tests/test-setup-smoke.sh,
+Fixture suites: tests/test-prompt-assembly-python.sh (this module's prompt-assembly path via
+``--dry-run``), tests/test-execution-tier-python.sh (its CLI-wiring parts), tests/test-setup-smoke.sh,
 tests/test-bootstrap-release-e2e.sh, tests/test-install.sh (indirectly, via ``install.sh``'s own
 black-box shape).
 """
@@ -54,7 +52,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
 
-from pantheon import __version__, basepin, evidence, execution, jqjson, providers, render, specs, state, verdict
+from pantheon import (
+    __version__,
+    basepin,
+    evidence,
+    execution,
+    jqjson,
+    providers,
+    render,
+    snapshot,
+    specs,
+    state,
+    verdict,
+)
 
 __all__ = ["main"]
 
@@ -81,8 +91,9 @@ _DEFAULT_EXECUTION = "readonly"
 # Resolving the installed CONSOLE SCRIPT, not `python -m pantheon.execution wrapper`, is
 # load-bearing, not a style preference — a two-round Codex finding on this port's own PR: this
 # string becomes the ONE allowed Bash prefix under the `readonly` execution tier
-# (`Bash(<this> *)`), and providers now run with the target repo's OWN checkout as their cwd
-# (see this module's own `_run_agent`/`providers.provider_run`). Round 1's fix was `-I` (isolated
+# (`Bash(<this> *)`), and at the time providers ran with the target repo's OWN checkout as their cwd
+# (they now run from a neutral scratch directory under `readonly`, and from the checkout under
+# `trusted`; see this module's own `_run_agent`). Round 1's fix was `-I` (isolated
 # mode) on a `python -m` invocation — `-m` prepends the current working directory to `sys.path`,
 # so a hostile PR checkout committing its own `pantheon/execution.py` would get imported instead
 # of the real one; `-I` disables that cwd-prepend. Round 2's fresh evidence: `-I` ALSO disables
@@ -110,8 +121,9 @@ def _wrapper_invocation(repo_root: str) -> str:
     ``python -m pantheon.execution wrapper`` form only when the console script genuinely isn't
     installed anywhere ``resolve_console_script`` checks (a plain dev checkout run via
     ``PYTHONPATH`` — this module's own docstring discloses the package-layout caveat that
-    produces this case) — a loud stderr warning every time that fallback fires, so this
-    narrower posture is never silent.
+    produces this case) — a loud stderr warning every time that fallback fires. That form usually
+    can't start from the provider's environment, which clears ``PYTHONPATH`` and launches from a scratch
+    directory, so such a run gives agents no git access under ``readonly``.
 
     **``--repo-root <repo_root>`` is baked into the returned string itself, as a FIXED literal
     segment of the ONE allowed Bash-tool prefix — a CRITICAL fix (adversarial review).** Provider
@@ -149,9 +161,9 @@ def _wrapper_invocation(repo_root: str) -> str:
     _note(
         f"the '{_WRAPPER_SCRIPT_NAME}' console script is not installed (checked alongside "
         "sys.executable and the per-user scripts directory) — falling back to 'python -m "
-        "pantheon.execution wrapper', which does NOT close the checkout-directory-shadowing "
-        "vector a real `pip install`/`pip install -e .` of this package closes. Run one of "
-        "those to get the hardened path."
+        "pantheon.execution wrapper', which usually can't start inside the provider's "
+        "environment, so agents get no git access under readonly. Run `pip install` or `pip "
+        "install -e .` of this package before a live run."
     )
     return f"{sys.executable} -m pantheon.execution wrapper --repo-root {quoted_repo_root}"
 
@@ -674,6 +686,13 @@ class GateContext:
     # `git diff --name-only`'s own lines, for pantheon.evidence's check that the agent opened some
     # of it.
     changed_files: list[str] = field(default_factory=list)
+    # Where Read, Grep and Glob look: under readonly, pantheon.snapshot's copy of the tracked files at
+    # the reviewed commit. "" means the repo itself.
+    files_root: str = ""
+
+    @property
+    def read_root(self) -> str:
+        return self.files_root or self.repo_root
 
 
 def _base_pinned_text(ctx: GateContext, path: str) -> tuple[str | None, bool]:
@@ -760,7 +779,13 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
     # checkout as its cwd (see pantheon.providers' own docstring for why), so Read/Grep/Glob need
     # an explicit path to target the checkout at all; a bare basename was never enough for that
     # even before this fix (those tools don't resolve relative to a "repo name").
-    lines.append(f"- Repo root (absolute path — for Read/Grep/Glob path arguments): {ctx.repo_root}")
+    lines.append(f"- Repo root (absolute path — for Read/Grep/Glob path arguments): {ctx.read_root}")
+    if ctx.files_root:
+        lines.append("  It is a copy of the tracked files as of the commit under review. Submodules, files over 10 MB,")
+        lines.append(
+            "  files whose name clashes with another's on this disk, and ignored or uncommitted files are not in"
+        )
+        lines.append("  it, so don't report one as missing.")
     # Belt-and-suspenders on top of pantheon.render's own mechanical redaction (the actual
     # control — see render.redact_paths's docstring): tell the agent explicitly not to echo
     # this absolute path back into a finding. Findings already cite repo-relative paths by
@@ -1004,6 +1029,10 @@ def _run_agent(
             findings_json={},
         )
 
+    # The copy's path means nothing to a reader, and is gone when this run ends.
+    if ctx.files_root:
+        raw_output = raw_output.replace(ctx.files_root, "<repo>")
+
     record = None
     if transcript_file is None:
         _note(f"{agent}: the '{provider}' lane keeps no record of what it opened — that check is skipped")
@@ -1012,7 +1041,7 @@ def _run_agent(
             transcript = Path(transcript_file).read_text(encoding="utf-8", errors="replace")
         except OSError:
             transcript = ""
-        record = evidence.RunRecord(transcript, ctx.changed_files, ctx.repo_root)
+        record = evidence.RunRecord(transcript, ctx.changed_files, ctx.read_root)
     decision = verdict.decide(agent, raw_output, record)
     if decision["invariant_fired"]:
         _note(f"{agent}: blocker invariant fired — {decision['reason']}")
@@ -1101,13 +1130,6 @@ def _resolve_branch_context(repo_root: str, base_branch: str) -> tuple[str, str,
     # provider=, agents=, the rules file, the spec and the personas — so letting the tree under
     # review choose it defeats base-pinning for every key base-pinning exists to protect.
     #
-    # The scenario is not hypothetical and not "the author can already do anything locally": an
-    # OPERATOR checks out a fetched contributor branch (`gh pr checkout <n>`) and runs a bare
-    # `pantheon gate --branch`. If the base came from that branch's gate.conf, the branch could
-    # name any locally-fetched ref whose own gate.conf carries `execution=trusted`, and the
-    # reviewing agents would launch with full Bash against hostile content. The merge-base check
-    # would not blink, since all refs share ancestry.
-    #
     # So the base is either OPERATOR-TYPED (`--branch main`) or derived from the remote's own
     # default branch (`refs/remotes/origin/HEAD`), never from a file in the tree being reviewed.
     # operator-typed BASE wins (trusted by definition); otherwise the remote's own default branch.
@@ -1132,7 +1154,7 @@ def _resolve_branch_context(repo_root: str, base_branch: str) -> tuple[str, str,
     # base_sha is what every base-pinned read resolves against — gate.conf's execution=/provider=/
     # agents=, REVIEW_RULES.md, the spec, and the personas. Pinning those to the merge-base means a
     # branch cut BEFORE the base tightened its policy is gated under the stale, weaker one — a
-    # branch old enough to predate `execution=readonly` would launch agents with full trusted Bash.
+    # branch old enough to predate a house rule would be reviewed without it.
     # The tip is the policy in force now, which is the only policy worth enforcing.
     base_sha = _git(["rev-parse", remote_ref], cwd=repo_root).stdout.strip()
     if not _SHA_RE.match(base_sha):
@@ -1153,18 +1175,16 @@ def _resolve_branch_context(repo_root: str, base_branch: str) -> tuple[str, str,
             "review. Commit your work first (this gate reads commits, not the dirty tree)."
         )
 
-    # "This gate reads commits, not the dirty tree" is true of the DIFF and false of everything
-    # else: the agents get repo_root and can Read/Grep the working tree directly. So an uncommitted
-    # fix can green a verdict whose head_sha does not contain it, and the PR then opens unhardened.
-    # Warn rather than refuse — the operator may be reviewing deliberately mid-edit — but never let
-    # that go unsaid.
+    # Warn rather than refuse: the operator may be reviewing deliberately mid-edit. Under trusted the
+    # agents work in the tree itself, so an uncommitted fix can green a verdict whose head_sha does not
+    # contain it.
     dirty = _git(["status", "--porcelain"], cwd=repo_root).stdout.strip()
     if dirty:
         n = len(dirty.splitlines())
         _note(
-            f"WARNING: {n} uncommitted change(s) in the working tree. The diff under review comes "
-            f"from COMMITS ({head_sha[:8]}), but agents can read the working tree directly — a "
-            "verdict may reflect edits that are not in the range. Commit first for a clean signal."
+            f"WARNING: {n} uncommitted change(s) in the working tree. This reviews COMMITS (up to "
+            f"{head_sha[:8]}), so those changes are not covered. Under --execution trusted the agents "
+            "can see them all the same. Commit first for a clean signal."
         )
 
     branch_result = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root)
@@ -1183,6 +1203,19 @@ def _resolve_branch_context(repo_root: str, base_branch: str) -> tuple[str, str,
     # than faked — every consumer is branch-aware below, and a fabricated number would be the
     # sort of plausible-but-false value this project keeps finding in its own artifacts.
     return "", "", branch_name, base_ref, base_sha, head_sha, diff_range
+
+
+def _write_snapshot(repo_root: str, commit: str, dest: str) -> None:
+    try:
+        left_out = snapshot.write_tracked_files(_trusted_executable("git"), _cli_env(), repo_root, commit, dest)
+    except (snapshot.SnapshotError, OSError) as e:
+        _die(f"could not copy the files under review: {e} — UNVERIFIED, posting nothing")
+    if left_out:
+        more = f" and {len(left_out) - 5} more" if len(left_out) > 5 else ""
+        _note(
+            "not copied for the reviewers, who can still see any change to them in the diff: "
+            f"{', '.join(map(repr, left_out[:5]))}{more}"
+        )
 
 
 def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
@@ -1334,25 +1367,33 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # being resolved from the PR's base commit only, never the working tree).
     base_conf = _load_base_pinned_gate_conf(repo_root, base_sha)
 
-    if execution_tier is None:
-        execution_tier = base_conf.execution
-        if not execution.validate_execution(execution_tier):
-            _die(f"unknown execution tier '{execution_tier}' (must be 'readonly' or 'trusted')")
-
     provider = explicit_provider or base_conf.provider
     if provider not in providers.KNOWN_PROVIDERS:
         _die(f"unknown provider lane '{provider}' (known: {', '.join(providers.KNOWN_PROVIDERS)})")
+
+    # Only a flag typed for this run can lift the limits. A repo can ask for less, never for more, so
+    # nobody has to read a repo's gate.conf before reviewing in it.
+    if execution_tier is None:
+        if not execution.validate_execution(base_conf.execution):
+            _die(f"unknown execution tier '{base_conf.execution}' (must be 'readonly' or 'trusted')")
+        execution_tier = _DEFAULT_EXECUTION
+        if base_conf.execution != execution_tier:
+            _note(
+                f"this repo's gate.conf asks for execution={base_conf.execution}. That only counts when you type "
+                "it, so this review runs readonly. Type --execution trusted yourself if you trust the change."
+            )
     if provider != "claude":
-        _note(
-            f"warning: the '{provider}' lane is not limited to this repo. Its agent may be able to read other "
-            "files on this machine, whatever --execution says. Don't use it on a change from someone you "
-            "don't trust."
-        )
+        if execution_tier != "trusted":
+            _die(
+                f"the '{provider}' lane can't be limited to this repo: its agent may read other files on this "
+                "machine and run commands. It runs only when you type --execution trusted yourself, for a change you "
+                "trust. Or use --provider claude"
+            )
+        _note(f"warning: the '{provider}' lane is not limited to this repo. Don't use it on a change you don't trust.")
 
     agents_list = explicit_agents_list if explicit_agents_list is not None else base_conf.agents
     agents = _validate_agents(agents_list)
 
-    allowed_tools = execution.allowed_tools_for(execution_tier, _wrapper_invocation(repo_root), repo_root)
     # Explicit "" for "trusted" (never None -- see providers._claude's own docstring for why the
     # distinction matters: None means "caller gave no deny list, fall back to the readonly one",
     # which would silently reopen the built-in-Bash-bypass gap under trusted if this passed None
@@ -1468,6 +1509,13 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
                 "base — refusing to launch any provider (would reopen CRITICAL-1's config/MCP/"
                 "hooks exfiltration vector), UNVERIFIED, posting nothing"
             )
+
+        # realpath: on macOS /tmp is a symlink, and a permission rule has to match the resolved path too.
+        if execution_tier != "trusted":
+            ctx.files_root = os.path.join(os.path.realpath(workdir), "repo")
+            if not args.dry_run:
+                _write_snapshot(repo_root, head_sha, ctx.files_root)
+        allowed_tools = execution.allowed_tools_for(execution_tier, _wrapper_invocation(repo_root), ctx.read_root)
 
         agent_data: dict[str, render.AgentRenderData] = {}
         for agent in agents:
@@ -1593,13 +1641,13 @@ def _add_gate_flags(parser: argparse.ArgumentParser, *, with_agents: bool) -> No
     # Deliberately NOT argparse `choices=` here — an invalid value must fail with THIS module's
     # own "unknown execution tier '<value>' (must be 'readonly' or 'trusted')" message (matching
     # the retired bash CLI's die() text byte-for-byte, removed in #29, which
-    # tests/test-execution-tier.sh's Part C asserts on via a substring grep), not argparse's own
+    # tests/test-execution-tier-python.sh asserts on via a substring grep), not argparse's own
     # differently-worded "invalid choice" error. Validated manually in run_gate() via
     # pantheon.execution.validate_execution() instead.
     parser.add_argument(
         "--execution",
         default="",
-        help="Tool-execution tier: readonly (default) or trusted.",
+        help="Tool-execution tier: readonly (default) or trusted. Only this flag turns trusted on.",
     )
     parser.add_argument(
         "--dry-run",
@@ -1617,10 +1665,11 @@ Exit codes (see docs/CLI.md#exit-codes--reading-a-verdict-comment for detail):
       any git/gh call. An invalid VALUE for a known flag (--execution bogus, --provider bogus)
       is a fail-closed abort instead: exit 1, after argparse but before any provider call
 
-Execution tiers: readonly (default) restricts Bash to a read-only git wrapper — on the claude
-lane only, the one lane with a tool-scoping mechanism (codex/gemini/cursor run their own CLIs
-with no equivalent restriction — see SECURITY.md's scope notes). trusted restores full Bash —
-reserve it for your own repo's own PRs only. See docs/CLI.md#execution-tiers-readonly-vs-trusted.
+Execution tiers: readonly (default) restricts Bash to a read-only git wrapper, and reads to the
+repo's tracked files. Only the claude lane can do that, so codex/gemini/cursor run only with
+--execution trusted. trusted restores full Bash — reserve it for your own repo's own PRs only.
+It has to be typed: gate.conf's execution= can't turn it on.
+See docs/CLI.md#execution-tiers-readonly-vs-trusted.
 
 gate.conf (repo root, optional key=value): provider, model, base_branch, rules_file, spec_file,
 agents, execution. The behavior keys (execution/provider/rules_file/spec_file/agents) are read
@@ -1642,10 +1691,11 @@ Exit codes (see docs/CLI.md#exit-codes--reading-a-verdict-comment for detail):
       any git/gh call. An invalid VALUE for a known flag (--execution bogus, --provider bogus)
       is a fail-closed abort instead: exit 1, after argparse but before any provider call
 
-Execution tiers: readonly (default) restricts Bash to a read-only git wrapper — on the claude
-lane only, the one lane with a tool-scoping mechanism (codex/gemini/cursor run their own CLIs
-with no equivalent restriction — see SECURITY.md's scope notes). trusted restores full Bash —
-reserve it for your own repo's own PRs only. See docs/CLI.md#execution-tiers-readonly-vs-trusted.
+Execution tiers: readonly (default) restricts Bash to a read-only git wrapper, and reads to the
+repo's tracked files. Only the claude lane can do that, so codex/gemini/cursor run only with
+--execution trusted. trusted restores full Bash — reserve it for your own repo's own PRs only.
+It has to be typed: gate.conf's execution= can't turn it on.
+See docs/CLI.md#execution-tiers-readonly-vs-trusted.
 
 gate.conf (repo root, optional key=value): provider, model, base_branch, rules_file, spec_file,
 agents, execution. execution/provider/rules_file/spec_file/agents are base-pinned (read from the
@@ -1660,13 +1710,14 @@ _COUNSEL_EPILOG = """\
 Exit codes: identical to `pantheon gate` — see docs/CLI.md#exit-codes--reading-a-verdict-comment.
 0 = green/yellow overall, 1 = red/unverified or a fail-closed abort, 2 = usage error.
 
-Execution tiers: readonly (default) restricts Bash to a read-only git wrapper (claude lane
-only — the other lanes have no tool-scoping; see SECURITY.md); trusted restores full Bash —
-reserve it for your own repo's own PRs only. See docs/CLI.md#execution-tiers-readonly-vs-trusted.
+Execution tiers: readonly (default) restricts Bash to a read-only git wrapper, and reads to the
+repo's tracked files, on the claude lane only. The other lanes run only with --execution trusted,
+which restores full Bash — reserve it for your own repo's own PRs only.
+See docs/CLI.md#execution-tiers-readonly-vs-trusted.
 
 gate.conf (repo root, optional key=value): provider, model, base_branch, rules_file, spec_file,
 execution — base-pinned (the PR's base commit; origin/BASE's TIP in --branch mode) for
-everything but model/base_branch.
+everything but model/base_branch. execution=trusted there has no effect: it has to be typed.
 counsel IGNORES the agents= key: its panel is always socrates diogenes plato (use `pantheon
 gate --agents ...` for a custom panel). Full table: docs/CLI.md#gateconf.
 

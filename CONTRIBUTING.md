@@ -3,13 +3,14 @@
 ## Ground rules
 
 - **PRs only.** `dev` is the base branch and is ruleset-protected; `main` is the release branch.
-  Nobody pushes to `main` directly — its ruleset admits no bypass at all. `dev` is PR-only too, with
-  an admin bypass retained as the maintainer's emergency hatch.
+  Both are PR-only, and neither ruleset has a bypass. A PR into `dev` needs four passing checks:
+  `lint-and-test`, `setup-smoke`, `composite-action-self-check` and `review` (this repo's own gate,
+  `.github/workflows/review-gate.yml`, which runs the released `@v1`).
 - **This repo reviews its own PRs with the same panel it ships, then a human decides.** CI's
   `composite-action-self-check` job runs a live self-test of `action.yml` against this repo's own
   PRs (Artemis + Apollo, `execution: trusted` — the own-repo/trusted-author case that tier is for) —
-  **when it runs.** That step is fail-soft by design, not a required check: it only fires on a
-  `pull_request` event with the token secret present, and is a no-op skip notice otherwise. So the
+  **when it runs.** The step only fires on a `pull_request` event with the token secret present, and
+  is a no-op skip notice otherwise. When it does run, a red or unverified result fails the job. So the
   honest claim is two-layered: any verdict the twins DO post is fail-closed (a missing or unparseable
   one reads `UNVERIFIED`, never green — DESIGN.md rule 2), but CI passing does not by itself guarantee
   a twin review ran. A human reads and decides either way; the gate informs that decision, never

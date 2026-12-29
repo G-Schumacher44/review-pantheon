@@ -405,7 +405,7 @@ def check(path: Path) -> list[str]:
 
 
 def check_no_pull_request_target(path: Path) -> list[str]:
-    """``pull_request_target`` must never appear in either Action surface.
+    """``pull_request_target`` must never appear in the Action surface.
 
     It is the one change that would undo everything else in this repo. Unlike ``pull_request``,
     that trigger runs with the base repository's context and DOES expose ``secrets.*`` to a run

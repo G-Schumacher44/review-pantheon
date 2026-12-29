@@ -344,7 +344,7 @@ class State:
         self.head = "HEAD"      # what this command has checked out by now
         # Shared with scripts it runs. changed: a command that may have changed files in ways that can't be read.
         # unseen: a commit was made after that, so a push in the same command would send something unchecked.
-        self.run = {"changed": False, "unseen": False}
+        self.run = {"changed": False, "unseen": False, "moved": False}      # moved: a remote's address was changed
 
 
 UNKNOWN = object()
@@ -941,7 +941,10 @@ def git_command(cmd, args, state):
     if sub in ("commit", "tag", "merge", "notes"):
         git_message(cmd, sub, args, cwd, state)
     elif sub == "push":
-        git_push(args, cwd, state, moved)
+        git_push(args, cwd, state, moved or state.run["moved"])
+    elif sub == "remote" and args and args[0].text == "set-url" or sub == "config" and any(
+            re.match(r"(?:remote|url)\.", a.text) for a in args[:-1]):
+        state.run["moved"] = True
 
 
 def resolves(cwd, ref):
@@ -1245,6 +1248,8 @@ def new_repo(given, rest, state):
     post = Post("gh repo create", NEW_REPO, cwd)
     for w in rest:
         post.add_word("the name", w)
+    if not rest and cwd:                                            # then it is named after the folder
+        post.add("the name", os.path.basename(cwd))
     for f in ("-d", "--description", "-h", "--homepage"):
         post.add_word("the description", given.get(f))
     if "--push" in given and cwd:                                   # from a bare repository, all branches and tags go
@@ -1274,6 +1279,7 @@ def pr_commits(post, flags, state):
         return
     head = given.get("-H", given.get("--head", "")).split(":")[-1]
     if not head and not elsewhere:
+        post.add("the branch name", (state.branch or git(cwd, "symbolic-ref", "--short", "HEAD") or "").strip())
         post.unpushed([state.head], already_out(rem, post.slug), state)
     if filled:
         base = given.get("-B", given.get("--base"))
