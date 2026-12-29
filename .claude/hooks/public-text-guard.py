@@ -219,11 +219,12 @@ def git(cwd, *args, **kw):
 
 
 def remotes(cwd):
+    """{name: the address it fetches from}. Its branches here show what is there; it can push somewhere else."""
     out = {}
     for line in (git(cwd, "remote", "-v") or "").splitlines():
         parts = line.split()
         if len(parts) >= 2:
-            out[parts[0]] = parts[1]
+            out.setdefault(parts[0], parts[1])                      # git lists the fetch address first
     return out
 
 
@@ -258,7 +259,7 @@ def account_repos(cwd):
         cache_write({"names": names})
         return [*names, True]
     if names:
-        return [*names, True]
+        return [*names, False]                                      # an old list: it may miss some
     # Cloud sessions can't list the account. The repositories cloned next to this one are a fair stand-in.
     top = (git(cwd, "rev-parse", "--show-toplevel") or "").strip() if cwd else ""
     root, slugs = os.path.dirname(top), set()
@@ -439,7 +440,7 @@ class Reader:
                 line = self.s[self.i:end]
                 stripped = line.lstrip("\t") if dash else line
                 # `EOF)` closes a heredoc inside $( … ) in the wild, though strictly it shouldn't.
-                if stripped.rstrip() == tag or (self.nested and re.fullmatch(re.escape(tag) + r"\s*\)+.*", stripped)):
+                if stripped.rstrip("\r") == tag or (self.nested and re.fullmatch(re.escape(tag) + r"\s*\)+.*", stripped)):
                     self.i += len(line) - len(stripped) + len(tag)
                     break
                 body.append(stripped)
@@ -585,6 +586,8 @@ def output_of(cmds, state):
         if any(a.unknown for a in args):
             return None
         said = [a.text for a in args]
+        while name == "echo" and said and re.fullmatch(r"-[neE]+", said[0]):
+            said.pop(0)
         return printf(said) if name == "printf" else " ".join(said).replace("\\n", "\n")
     if [w.text for w in cmd.words] == ["git", "rev-parse", "--show-toplevel"]:
         return (git(state.cwd, "rev-parse", "--show-toplevel") or "").strip() or None if state.cwd else None
@@ -750,10 +753,13 @@ def record_files(cmd, words, state):
         text = stdin_of(cmd, state)
     else:
         text = output_of([cmd], state) if targets else None
+    first = (cmd.source.words if name == "tee" and cmd.source else words) or [Word()]
+    writer = os.path.basename(first[0].text)
+    bare = writer == "printf" or writer == "echo" and len(first) > 1 and re.fullmatch(r"-[eE]*n[neE]*", first[1].text)
     for w, append in targets:
         old = file_text(w, state) if append else ""
         known = text is not None and not w.unknown and old is not None
-        keep(path_of(w), old + text + "\n" if known else UNKNOWN)
+        keep(path_of(w), old + text + ("" if bare else "\n") if known else UNKNOWN)
     if name in ("cp", "mv") and (len([w for w in words if not w.text.startswith("-")]) != 3 or any(
             os.path.isdir(path_of(w)) for w in words[1:-1])):
         state.run["changed"] = True                                 # several files, or a folder
@@ -973,6 +979,8 @@ def git_message(cmd, sub, args, cwd, state):
             post.add_word("the message", w)
         elif flag in ("-F", "--file") and w:
             post.add("the message", file_or_stdin(w, cmd, state))
+        elif flag in ("-C", "-c", "--reuse-message", "--reedit-message") and w and cwd and sub == "commit":
+            post.add("the message taken from another commit", None if w.unknown else git(cwd, "log", "-1", "--format=%B", w.text))
     if sub == "commit" and cwd:
         base = ["diff", "--no-color", "--no-ext-diff", "-U0"]
         # A new repository has no HEAD before its first commit: compare with git's empty tree then.
@@ -1057,8 +1065,7 @@ def git_push(args, cwd, state):
     if not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
-        post.unpushed(heads or [state.head], ([f"--remotes={remote}"] if remote in rem else [])
-                      + already_out({k: v for k, v in rem.items() if k != remote}, post.slug), state)
+        post.unpushed(heads or [state.head], already_out(rem, post.slug), state)
         for h in heads:                                             # an annotated tag has a message of its own
             if h != "--branches":
                 post.diffs.append(["for-each-ref", "--format=%00tag %(refname:short)%0a%(contents)%00",
@@ -1203,17 +1210,18 @@ def pr_commits(post, flags, state):
     """`gh pr create` can push the branch itself, and --fill takes the title and text from its commits."""
     given = {f: w.text for f, w in flags if w}
     filled = {f for f, _ in flags} & {"-f", "--fill", "--fill-first", "--fill-verbose"}
-    cwd, elsewhere = state.cwd, "-R" in given or "--repo" in given
+    cwd, rem = state.cwd, remotes(state.cwd) if state.cwd else {}
+    elsewhere = ("-R" in given or "--repo" in given) and post.slug not in {slug_of(url) for url in rem.values()}
     if not cwd:
         if filled:
             post.unread.append("the text taken from the commits")
         return
     head = given.get("-H", given.get("--head", "")).split(":")[-1]
     if not head and not elsewhere:
-        post.unpushed([state.head], already_out(remotes(cwd), post.slug), state)
+        post.unpushed([state.head], already_out(rem, post.slug), state)
     if filled:
         base = given.get("-B", given.get("--base"))
-        base = next((f"{r}/{b}" for r in remotes(cwd) for b in ([base] if base else ["HEAD", "main", "master"])
+        base = next((f"{r}/{b}" for r in rem for b in ([base] if base else ["HEAD", "main", "master"])
                      if resolves(cwd, f"{r}/{b}")), None)
         if base and (not head or resolves(cwd, head)):
             post.diffs.append(["log", "--format=%x00commit %h%n%B%x00", head or state.head, "--not", base])
@@ -1362,6 +1370,7 @@ def added_lines(cwd, args):
             raise Unread(f"{big} is over {MAX_FILE // 1_000_000} MB")
         return texts, []
     messages, lines, spots, size, name, number, plus = [], [], [], 0, "", 0, "+"
+    renamed = None
     for k, chunk in enumerate((out or "").split("\0")):
         if k % 2:                                                   # between two NULs: a message
             head, _, body = chunk.partition("\n")
@@ -1369,7 +1378,12 @@ def added_lines(cwd, args):
             continue
         for line in chunk.split("\n"):
             if line.startswith("diff "):
-                plus = "+"
+                plus, renamed = "+", re.search(r" b/(.*)$", line)
+            elif line.startswith(("rename to ", "copy to ", "new file mode ")):
+                name = renamed.group(1) if renamed else line        # a file that only moved, or an empty or binary one
+                spots.append((size, "a file's name"))
+                lines.append(name)
+                size += len(name) + 1
             elif line.startswith("+++ "):
                 name = line[6:] if line.startswith("+++ b/") else line[4:]
                 spots.append((size, name))
