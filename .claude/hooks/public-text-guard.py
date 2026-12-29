@@ -17,6 +17,9 @@ Word lists (one per line, '#' starts a comment, '!word' means the word is fine):
   public-text-terms.txt beside this script, ~/.claude/public-text-terms.txt, $PUBLIC_TEXT_TERMS
   .public-text-allow at the root of a repository: exact text that is fine there
 
+What can't be read before the command runs is stopped too, on a public repository: a body built by another command,
+or a push of a commit that the same command makes from files a program has just written. Run those as separate commands.
+
 This file is copied into public repositories, so it must never contain a private name itself.
 It reads the command text and never runs it. It catches slips, not someone working around it.
 `public-text-guard.py --scan FILE…` runs the same check on files.
@@ -25,6 +28,7 @@ Python 3.9+, standard library only.
 
 import base64
 import binascii
+import fnmatch
 import functools
 import json
 import os
@@ -109,8 +113,9 @@ class Terms:
         return re.compile(r"(?<![\w])(?:" + "|".join(alts) + ")", re.I) if alts else None
 
     def allows(self, match):
+        """An allowed path also covers what is inside that folder, never a longer name beside it."""
         m = match.lower().rstrip("/.")
-        return any(m == a or ("/" in a and m.startswith(a)) for a in self.allowed)
+        return any(m == a.rstrip("/") or ("/" in a and m.startswith(a.rstrip("/") + "/")) for a in self.allowed)
 
 
 def scan(text, terms, where):
@@ -331,11 +336,26 @@ class State:
         self.cwd, self.vars, self.files = cwd, dict(variables or {}), {}
         self.level, self.stack, self.staged, self.found = level, [], [], []
         self.branch = None      # a branch made in this command
+        self.head = "HEAD"      # what this command has checked out by now
+        # Shared with scripts it runs. changed: a command that may have changed files in ways that can't be read.
+        # unseen: a commit was made after that, so a push in the same command would send something unchecked.
+        self.run = {"changed": False, "unseen": False}
 
 
 UNKNOWN = object()
 OPERATORS = ";&|()\n"
+SHELLS = {"bash", "sh", "zsh", "dash", "source", "."}
 SAFE_OUTPUT = {"date", "wc", "seq"}
+CHANGES_NOTHING = {
+    "cd", "pushd", "popd", "echo", "printf", "test", "[", "[[", "true", "false", ":", "ls", "cat", "head", "tail", "grep",
+    "egrep", "rg", "wc", "date", "pwd", "export", "set", "unset", "shopt", "sleep", "which", "type", "sort", "uniq", "diff", "cmp",
+    "jq", "cut", "tr", "read", "exit", "return", "break", "continue", "wait", "trap", "mkdir", "touch", "rm", "rmdir", "chmod",
+    "seq", "basename", "dirname", "realpath", "readlink", "stat", "file", "shasum", "sha256sum", "md5", "gh", "curl", "git",
+    "eval", "fi", "done", "}", "esac", "awk", "tee", "cp", "mv", *SHELLS}
+# Test and lint runs. They can write files too, but stopping every `test && commit && push` would cost more than it finds.
+CHECKS_ONLY = re.compile(r"(?:(?:uv|poetry|pipenv) run |npx |python[\d.]* -m )?(?:pytest|mypy|pyright|tsc|shellcheck|unittest|eslint"
+                         r"|ruff (?:check|format --check)|(?:npm|pnpm|yarn|go|cargo|make|swift|bun|deno) (?:run )?(?:test|lint|vet|check))\b"
+                         r"(?!.* --fix)")
 
 
 class Reader:
@@ -586,6 +606,8 @@ class Post:
     def __init__(self, action, slug, cwd, leaves=True):
         self.action, self.slug, self.cwd, self.leaves = action, slug, cwd, leaves
         self.texts, self.unread, self.diffs = [], [], []
+        self.files = []         # (name, new text) of files that the same command writes and commits
+        self.unseen = False     # would send a commit whose files can't be read before the command runs
         self.notes = []         # what wasn't checked, when that is only worth a warning
         self.nested = False     # found inside a script: text it builds as it runs is only a warning
         self.loose = False      # a script in another language, read as plain text: a path in it is only a warning
@@ -602,11 +624,16 @@ class Post:
             if w.unknown and needed:
                 self.unread.append(where)
 
+    def unpushed(self, heads, known, state):
+        """Commits that would leave this computer: their messages and every line they add."""
+        self.unseen = state.run["unseen"]
+        self.diffs.append(["log", "--no-color", "--no-ext-diff", "-U0", "-p", "--format=%x00commit %h%n%B%x00",
+                           *heads, *(["--not"] if known else []), *known])
+
 
 KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"}
 RUNNERS = {"env": "uSC", "command": "", "exec": "a", "nohup": "", "sudo": "ugC", "nice": "n", "timeout": "ks",
            "stdbuf": "ioe", "builtin": "", "caffeinate": "t", "xargs": "InPLd"}
-SHELLS = {"bash", "sh", "zsh", "dash", "source", "."}
 INTERPRETERS = re.compile(r"(python[\d.]*|node|ruby|perl|deno|bun|osascript)$")
 ASSIGN = re.compile(r"([A-Za-z_]\w*)(\+?)=(.*)", re.S)
 FUNCTION = re.compile(r"\bfunction\s+\w|\w\s*\(\s*\)\s*\{")
@@ -665,6 +692,9 @@ def record_files(cmd, words, state):
     """Remember what a file will hold once this command has run, so a later --body-file can be read."""
     def path_of(w):
         return os.path.normpath(os.path.join(state.cwd or "/", os.path.expanduser(w.text)))
+    def keep(path, text):
+        if path != os.devnull:
+            state.files[path] = text
     name = os.path.basename(words[0].text) if words else ""
     targets = list(cmd.writes)
     if name == "tee":
@@ -676,14 +706,20 @@ def record_files(cmd, words, state):
     for w, append in targets:
         old = file_text(w, state) if append else ""
         known = text is not None and not w.unknown and old is not None
-        state.files[path_of(w)] = old + text + "\n" if known else UNKNOWN
+        keep(path_of(w), old + text + "\n" if known else UNKNOWN)
     if name in ("cp", "mv") and len(words) >= 3 and not words[-1].unknown:
         got = file_text(words[-2], state)
-        state.files[path_of(words[-1])] = UNKNOWN if got is None else got
+        target = path_of(words[-1])
+        if os.path.isdir(target):
+            target = os.path.join(target, os.path.basename(words[-2].text))
+        keep(target, UNKNOWN if got is None else got)
     elif (name == "sed" and any(w.text.startswith("-i") for w in words)) or INTERPRETERS.match(name):
         said = " ".join([w.text for w in words] + [cmd.stdin or ""])
         for m in re.finditer(r"[\w./~-]+\.(?:md|txt|json|ya?ml)\b", said):   # it may rewrite a file it names
             state.files[os.path.normpath(os.path.join(state.cwd or "/", os.path.expanduser(m.group(0))))] = UNKNOWN
+    reads = name in CHANGES_NOTHING or (name == "sed" and not any(w.text.startswith("-i") for w in words))
+    if words and (words[0].unknown or not reads and not CHECKS_ONLY.match(" ".join([name] + [w.text for w in words[1:]]))):
+        state.run["changed"] = True
 
 
 def act(cmd, words, local, state):
@@ -711,7 +747,7 @@ def nested(text, state, arguments=()):
     if state.level >= 3:
         return
     inner = State(state.cwd, state.vars, state.level + 1)
-    inner.files = state.files
+    inner.files, inner.run, inner.staged = state.files, state.run, state.staged
     inner.vars.update({str(n + 1): UNKNOWN if a.unknown else a.text for n, a in enumerate(arguments)})
     Reader(text, inner).read()
     for post in inner.found:
@@ -738,6 +774,7 @@ def script_command(cmd, name, words, state):
             return
         interpreter = not re.search(r"\b(?:ba|z|da)?sh\b", first)
     if not code or not PUBLISHES.search(code):
+        state.run["changed"] |= name in SHELLS - {"source", "."}
         return
     if len(code) > 300_000:
         post = Post("run a very long script", default_slug(state.cwd), state.cwd)
@@ -807,9 +844,18 @@ def git_command(cmd, args, state):
         _, paths = options(args, set())
         state.staged.append((cwd, [p.text for p in paths] or ["."]))
     elif sub in ("checkout", "switch"):
-        flags, _ = options(args, {"-b", "-B", "-c", "-C", "--orphan", "--create"})
-        state.branch = next((w.text for _, w in flags if w), state.branch)
-    elif sub in ("commit", "tag", "merge", "notes"):
+        flags, rest = options(args, {"-b", "-B", "-c", "-C", "--orphan", "--create"})
+        made = next((w.text for _, w in flags if w), None)
+        state.branch = made or state.branch
+        if cwd and rest and resolves(cwd, rest[0].text):
+            state.branch, state.head = made or rest[0].text, rest[0].text
+        if len(rest) > 1 or (rest and not made and cwd and not resolves(cwd, rest[0].text)):
+            state.run["changed"] = True                             # files taken from another commit
+    elif sub in ("stash", "apply", "restore", "reset"):
+        state.run["changed"] = True
+    elif sub in ("cherry-pick", "revert", "am") or sub == "merge" and not from_remote(args, cwd):
+        state.run["unseen"] = True
+    if sub in ("commit", "tag", "merge", "notes"):
         git_message(cmd, sub, args, cwd, state)
     elif sub == "push":
         git_push(args, cwd, state)
@@ -817,6 +863,34 @@ def git_command(cmd, args, state):
 
 def resolves(cwd, ref):
     return bool(git(cwd, "rev-parse", "--verify", "-q", ref + "^{commit}"))
+
+
+def from_remote(args, cwd):
+    """`git merge origin/main`: what it brings in is on GitHub already."""
+    refs = options(args, {"-m", "-F", "-s", "-X", "--strategy", "--strategy-option", "--into-name"})[1]
+    known = tuple(f"{r}/" for r in remotes(cwd)) if cwd else ()
+    return bool(refs) and bool(known) and all(r.text.startswith(known) or r.text == "FETCH_HEAD" for r in refs)
+
+
+def coming_files(cwd, paths, state):
+    """Files this same command writes and then commits: [(name, new text)]. git can't show them yet."""
+    top = os.path.realpath((git(cwd, "rev-parse", "--show-toplevel") or "").strip() or cwd)
+    wanted = [os.path.realpath(os.path.join(cwd, p)) for p in paths]
+    out = []
+    for path, text in state.files.items():
+        real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+        name = os.path.relpath(real, top)
+        if name.startswith("..") or not any(
+                real == w or real.startswith(w.rstrip("/") + "/") or fnmatch.fnmatch(real, w) for w in wanted):
+            continue
+        if git(cwd, "check-ignore", "-q", "--", real) is not None:
+            continue
+        if text is UNKNOWN:
+            state.run["changed"] = True
+        else:
+            old = set((git(top, "show", f"HEAD:{name}") or "").splitlines())
+            out.append((name, "\n".join(line for line in text.splitlines() if line not in old)))
+    return out
 
 
 def git_message(cmd, sub, args, cwd, state):
@@ -846,8 +920,21 @@ def git_message(cmd, sub, args, cwd, state):
         if added:                                                   # `git add x && git commit` in one command
             post.diffs.append(base + [head, "--"] + added)
             post.diffs.append(["ls-files", "-z", "--others", "--exclude-standard", "--"] + added)
-    if post.texts or post.unread or post.diffs:
+        everything = [(git(cwd, "rev-parse", "--show-toplevel") or "").strip() or "."] if names & {"-a", "--all"} else []
+        post.files = coming_files(cwd, added + [p.text for p in paths] + everything, state)
+        state.run["unseen"] |= state.run["changed"]
+    if post.texts or post.unread or post.diffs or post.files:
         state.found.append(post)
+
+
+def already_out(rem, slug):
+    """What a commit is compared with: remotes that are the target or public. One on a private remote isn't out yet."""
+    out = []
+    for name, url in rem.items():
+        s = slug_of(url)
+        if s and (slug and s.lower() == slug.lower() or visibility(s) == "public"):
+            out.append(f"--remotes={name}")
+    return out
 
 
 def git_push(args, cwd, state):
@@ -877,7 +964,7 @@ def git_push(args, cwd, state):
             continue
         if src:
             # A branch or tag made earlier in this same command doesn't exist yet, and starts from HEAD.
-            heads.append(src if not cwd or resolves(cwd, src) else "HEAD")
+            heads.append(state.head if src == "HEAD" or cwd and not resolves(cwd, src) else src)
             post.add("the branch or tag name", (dst or src).replace("refs/heads/", "").replace("refs/tags/", ""))
     if names & {"--all", "--branches", "--mirror"}:
         heads.append("--branches")
@@ -886,9 +973,7 @@ def git_push(args, cwd, state):
     if not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
-        known = f"--remotes={remote}" if remote in rem else "--remotes"
-        post.diffs.append(["log", "--no-color", "--no-ext-diff", "-U0", "-p", "--format=%x00commit %h%n%B%x00",
-                           *(heads or ["HEAD"]), "--not", known])
+        post.unpushed(heads or [state.head], [f"--remotes={remote}"] if remote in rem else already_out(rem, post.slug), state)
         for h in heads:                                             # an annotated tag has a message of its own
             if h != "--branches":
                 post.diffs.append(["for-each-ref", "--format=%00tag %(refname:short)%0a%(contents)%00",
@@ -973,7 +1058,31 @@ def gh_command(cmd, args, local, state):
             post.add_word(where, got, needed=where in ("the title", "the text"))
         else:
             post.add(where, got)
+    if group == "pr" and verb in ("create", "new"):
+        pr_commits(post, flags, state)
     state.found.append(post)
+
+
+def pr_commits(post, flags, state):
+    """`gh pr create` can push the branch itself, and --fill takes the title and text from its commits."""
+    given = {f: w.text for f, w in flags if w}
+    filled = {f for f, _ in flags} & {"-f", "--fill", "--fill-first", "--fill-verbose"}
+    cwd, elsewhere = state.cwd, "-R" in given or "--repo" in given
+    if not cwd:
+        if filled:
+            post.unread.append("the text taken from the commits")
+        return
+    head = given.get("-H", given.get("--head", "")).split(":")[-1]
+    if not head and not elsewhere:
+        post.unpushed([state.head], already_out(remotes(cwd), post.slug), state)
+    if filled:
+        base = given.get("-B", given.get("--base"))
+        base = next((f"{r}/{b}" for r in remotes(cwd) for b in ([base] if base else ["HEAD", "main", "master"])
+                     if resolves(cwd, f"{r}/{b}")), None)
+        if base and (not head or resolves(cwd, head)):
+            post.diffs.append(["log", "--format=%x00commit %h%n%B%x00", head or state.head, "--not", base])
+        else:
+            post.unread.append("the text taken from the commits")
 
 
 def json_strings(value, key=""):
@@ -1152,6 +1261,8 @@ def judge(posts):
         terms = load_terms(post.cwd) if seen != "private" else Terms()
         found = [f for where, text in post.texts for f in scan(text, terms, where)]
         if seen != "private" and post.cwd:
+            for name, text in post.files:
+                found += scan(text, terms, name)
             for args in post.diffs:
                 try:
                     messages, diffs = added_lines(post.cwd, args)
@@ -1171,6 +1282,10 @@ def judge(posts):
             (stop if hard else warn).append(f"{post.action} ({place}): {f}")
         if public and not terms.knows_repos:
             post.notes.append("private repository names can't be looked up here, so check for them yourself")
+        if post.unseen and seen != "private":
+            (stop if public and not post.nested else warn).append(
+                f"{post.action} ({place}): it would send a commit that this same command makes from files that can't be read "
+                f"yet. Run the {post.action} on its own, after the commit")
         warn += [f"{post.action} ({place}): {note}" for note in post.notes if seen != "private"]
         if seen != "private":
             for where in dict.fromkeys(post.unread):
