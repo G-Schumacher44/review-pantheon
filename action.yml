@@ -699,9 +699,27 @@ runs:
         CLAUDE_ARGS="--allowedTools \"$ALLOWED_TOOLS\"
         --permission-mode dontAsk
         --json-schema '$JSON_SCHEMA'"
+        # Under readonly the rules above are the only ones that count: no permission rule, hook, MCP server
+        # or CLAUDE.md from the runner's user or from the repo joins them. The CLI's claude lane does the
+        # same (_READONLY_ISOLATION_FLAGS in pantheon/providers.py), except that claude-code-action reads
+        # an empty --setting-sources as "all of them". `local` is the narrowest it takes: only the
+        # checkout's own .claude/settings.local.json, a file git normally ignores. --settings carries the
+        # hook that refuses every command but the git wrapper.
         if [ -n "$DENIED_TOOLS" ]; then
+          # On a pull request, claude-code-action puts the base branch's copy of that file in place. On any
+          # other event the checkout's own would load, so it has to go first.
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ -e "$GITHUB_WORKSPACE/.claude/settings.local.json" ]; then
+            echo "::error::review-pantheon: this branch commits .claude/settings.local.json, which a readonly review would load — remove it from the branch"
+            exit 1
+          fi
+          HOOK_SETTINGS_FILE="$RUNNER_TEMP/pantheon-hook-settings.json"
+          python3 "$ACTION_PATH/pantheon/execution.py" hook-settings "$ALLOWED_TOOLS" > "$HOOK_SETTINGS_FILE"
           CLAUDE_ARGS="$CLAUDE_ARGS
-        --disallowedTools \"$DENIED_TOOLS\""
+        --disallowedTools \"$DENIED_TOOLS\"
+        --tools \"Bash,Read,Grep,Glob\"
+        --setting-sources local
+        --strict-mcp-config
+        --settings \"$HOOK_SETTINGS_FILE\""
         fi
         CLAUDE_ARGS="$CLAUDE_ARGS
         --model $MODEL"

@@ -57,14 +57,16 @@ that generated workflow's own comment for the pointer. What Way A still gets you
 personas and house-rules template land in your repo's own history, so a target repo can fork a
 persona. The generated workflow already uses those copies (its `personas_path` input is on), read
 from the PR's base branch. Add
-`--claude --cursor --codex --gemini` to also generate in-editor/in-CLI projections — for Claude
+`--claude --cursor --codex --gemini` to also generate in-editor/in-CLI entries that run `pantheon` — for Claude
 Code that's all five personas, the four canonical skills (`gate`, `counsel`, `spec-driven`,
 `design-contract` — `.claude/skills/<name>/SKILL.md`), and `/counsel` + `/gate` commands; other
-tools get their own best-effort per-tool projections (see DESIGN.md). Idempotent — see
+tools get their own best-effort per-tool entries (see DESIGN.md). They need the `pantheon` CLI, 0.5.2
+or newer. Idempotent — see
 `install.sh`'s own header comment and the README's [Quick start](../README.md#quick-start).
-A re-run refreshes only the generated workflow. It never overwrites a persona, skill or command file
-that differs from the shipped one, so after an upgrade, delete those files and re-run to get the new
-versions.
+A re-run refreshes the generated workflow, and the agent, skill and command files that 0.5.1 or earlier
+installed for `--claude`, `--cursor`, `--codex` or `--gemini`, unless you edited them. It never overwrites
+any other file that differs from the shipped one. It lists those, so delete them and re-run to get the
+new versions.
 
 Way A's `install.sh` doesn't touch the CLI at all — only the Action. You still install the CLI
 surface (`pantheon gate`) separately: `pipx install review-pantheon` or
@@ -114,7 +116,7 @@ repo-level one:
 
 | Tool | User-level destination |
 |---|---|
-| **Claude Code** | `$HOME/.claude/agents/*.md` (personas verbatim) + `$HOME/.claude/skills/{gate,counsel,spec-driven,design-contract}/SKILL.md` (skills verbatim) + `$HOME/.claude/commands/{counsel,gate}.md` |
+| **Claude Code** | `$HOME/.claude/agents/*.md` (entries that run `pantheon`) + `$HOME/.claude/skills/{gate,counsel,spec-driven,design-contract}/SKILL.md` (skills verbatim) + `$HOME/.claude/commands/{counsel,gate}.md` |
 | **Cursor** | `$HOME/.cursor/agents/*.md` |
 | **Codex CLI** | `$HOME/.agents/skills/<name>/SKILL.md` |
 | **Gemini CLI** | `$HOME/.gemini/commands/*.toml` |

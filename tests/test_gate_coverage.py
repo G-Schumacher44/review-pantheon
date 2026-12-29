@@ -188,30 +188,63 @@ def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Pat
     assert context.changed_files == ["a.py"]
 
 
-@pytest.mark.parametrize(
-    ("provider", "warned"), [("claude", False), ("codex", True), ("gemini", True), ("cursor", True)]
-)
-def test_a_lane_with_no_read_limit_warns_before_it_runs(
-    provider: str, warned: bool, tmp_path: Path, monkeypatch, capsys
-) -> None:
+def _launched_with(tmp_path: Path, monkeypatch, *flags: str, conf: str = "", branch_conf: str = "") -> cli.GateContext:
+    """The context a ``--branch`` review hands its agents, with ``conf`` as the base's gate.conf and
+    ``branch_conf`` as the branch's own."""
+    tmp_path.mkdir(exist_ok=True)
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "a.py").write_text("one\n")
+    (tmp_path / "gate.conf").write_text(conf)
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
     _git(tmp_path, "checkout", "-q", "-b", "change")
     (tmp_path / "a.py").write_text("two\n")
+    (tmp_path / "gate.conf").write_text(branch_conf or conf)
     _git(tmp_path, "commit", "-qam", "change")
 
     def launch(*args, **kwargs):
-        raise _Launched
+        raise _Launched(next(a for a in args if isinstance(a, cli.GateContext)))
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_require_bin", lambda name: None)
     monkeypatch.setattr(cli, "_run_agent", launch)
-    with pytest.raises(_Launched):
-        cli.run_gate(cli.build_parser().parse_args(["gate", "--branch", "main", "--provider", provider]))
-    assert ("not limited to this repo" in capsys.readouterr().err) is warned
+    with pytest.raises(_Launched) as launched:
+        cli.run_gate(cli.build_parser().parse_args(["gate", "--branch", "main", *flags]))
+    return launched.value.args[0]
+
+
+@pytest.mark.parametrize("provider", ["codex", "gemini", "cursor"])
+@pytest.mark.parametrize("named_in", ["flag", "gate.conf"])
+def test_a_lane_without_limits_runs_only_when_trusted_is_typed(
+    provider: str, named_in: str, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    flags = ["--provider", provider] if named_in == "flag" else []
+    conf = "execution=trusted\n" + ("" if flags else f"provider={provider}\n")
+    with pytest.raises(cli.GateError, match="--execution trusted"):
+        _launched_with(tmp_path / "refused", monkeypatch, *flags, conf=conf)
+    context = _launched_with(tmp_path / "typed", monkeypatch, *flags, "--execution", "trusted", conf=conf)
+    assert context.execution_tier == "trusted"
+    assert "not limited to this repo" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("conf", "branch_conf", "flags", "tier", "noted"),
+    [
+        ("", "", [], "readonly", False),
+        ("execution=trusted\n", "", [], "readonly", True),
+        ("", "execution=trusted\n", [], "readonly", False),
+        ("", "", ["--execution", "trusted"], "trusted", False),
+    ],
+    ids=["default", "asked for by the base", "asked for by the change", "typed"],
+)
+def test_only_a_typed_flag_lifts_the_limits(
+    conf: str, branch_conf: str, flags: list[str], tier: str, noted: bool, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    context = _launched_with(tmp_path, monkeypatch, *flags, conf=conf, branch_conf=branch_conf)
+    assert context.execution_tier == tier
+    assert bool(context.files_root) is (tier == "readonly")
+    assert ("asks for execution=trusted" in capsys.readouterr().err) is noted
 
 
 # --- the posted comment ----------------------------------------------------------------------

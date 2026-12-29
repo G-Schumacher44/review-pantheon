@@ -129,8 +129,10 @@ CLI's own ``--allowedTools``/``--permission-mode`` wiring, landing in ``cli.py``
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import sysconfig
@@ -423,6 +425,18 @@ def validate_diff_range(args: Sequence[str], cwd: str | None = None) -> str:
     return first
 
 
+def _is_committed(arg: str) -> bool:
+    """False for an argument that names something never committed: the index (``:<path>``), a stash, or
+    the stash that a merge or rebase makes by itself. Reflog entries go too, since ``stash@{1}`` is one.
+    Lowercased because some disks ignore case in a ref's name."""
+    revision = arg.partition(":")[0]
+    if arg.startswith(":") or "@{" in revision:
+        return False
+    sides = re.split(r"\.{2,3}", revision)
+    names = (re.split(r"[~^]", side.lstrip("^"))[0].rpartition("/")[2].lower() for side in sides)
+    return not any(name in ("stash", "autostash", "merge_autostash") for name in names)
+
+
 def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str]:
     """Validates the caller's FULL argv (the model's own typed command) per the
     EXEC/WRITE-SURFACE MATRIX in this module's docstring, and returns the argv to hand to
@@ -467,6 +481,10 @@ def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str
                 "SAFE_FLAGS_FOR_SUBCOMMAND) — this wrapper allows plain refs/paths/ranges plus "
                 "a fixed set of read-only formatting flags only, and no caller-supplied '--' "
                 "pathspec separator either"
+            )
+        if not _is_committed(arg):
+            raise WrapperRefused(
+                f"'{arg}' names the index, a stash or a reflog entry — this wrapper shows commits only"
             )
         positionals.append(arg)
 
@@ -568,6 +586,20 @@ DENIED_BUILTIN_BASH_COMMANDS: tuple[str, ...] = (
     "du",
     "cd",
     "git",
+    "ps",
+    "pgrep",
+    "docker",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+    "test",
+    "[",
+    "[[",
+    "id",
+    "groups",
+    "hostname",
+    "tree",
 )
 
 # git's own directory, wherever it is (submodules included). The reviewers get history from the git
@@ -575,6 +607,53 @@ DENIED_BUILTIN_BASH_COMMANDS: tuple[str, ...] = (
 # Checked live on Claude Code 2.1.358, with `//` as the start of an absolute path: Read, Grep and Glob
 # are refused for the folder, for files in it, and for a symlink that leads there.
 DENIED_READ_PATHS: tuple[str, ...] = ("//**/.git", "//**/.git/**")
+
+
+# Which commands Claude Code approves by itself changes between its versions, so the deny list above can
+# only be a second line. The first is a hook on every Bash call, which lets one thing through: a single
+# plain call of the git wrapper.
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+_PLAIN = re.compile(r"[\w \t.,:/@^~+=%#-]*")
+
+
+def is_wrapper_call(command: str, wrapper: str) -> bool:
+    """True if ``command`` is ``wrapper`` with plain arguments and nothing else. No second command,
+    substitution, redirect (except ``2>&1``) or unquoted wildcard, and no ``~`` for a home folder."""
+    command = command.strip(" \t\n")
+    if not wrapper or not command.startswith(f"{wrapper} "):
+        return False
+    arguments = re.sub(r"[ \t]2>&1$", "", command[len(wrapper) :])
+    if re.search(r"[\n\r`$\\]", arguments):
+        return False
+    unquoted = _QUOTED.sub("", arguments)
+    return bool(_PLAIN.fullmatch(unquoted)) and not re.search(r"[ \t:=]~", unquoted)
+
+
+def hook_settings_for(allowed_tools: str) -> str:
+    """The ``--settings`` value for a readonly run: the hook, for the one command ``allowed_tools``
+    names. The hook refuses everything if there is none, or if it can't run at all."""
+    bash_rule = re.search(r"(?:^|,)Bash\((.+) \*\)$", allowed_tools)
+    check = [sys.executable, "-I", os.path.abspath(__file__), "check-command", bash_rule[1] if bash_rule else ""]
+    hook = {"type": "command", "command": f"{shlex.join(check)} || exit 2"}
+    # Set here because these settings win over the project's.
+    return json.dumps({"disableAllHooks": False, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}})
+
+
+def _check_command_cli(wrapper: str) -> int:
+    """The hook itself: Claude Code's description of the call on stdin, exit 2 to refuse it."""
+    try:
+        command = json.load(sys.stdin)["tool_input"]["command"]
+    except (ValueError, KeyError, TypeError):
+        command = None
+    if isinstance(command, str) and is_wrapper_call(command, wrapper):
+        return 0
+    print(
+        f"Only `{wrapper} diff|show|log|status ...` runs in this review, one plain command at a time: no "
+        "pipes, no second command, and quotes around a path with spaces or brackets. Use Read for a path with a "
+        "dollar sign or a backslash.",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def disallowed_tools_for(tier: str) -> str:
@@ -812,6 +891,11 @@ def main(argv: list[str] | None = None) -> int:
     # Read-only query subcommand: lets action.yml source the deny list from THIS module rather
     # than hand-copying it into shell, keeping one source for the tier->deny decision across
     # both surfaces (the drift this repo keeps closing elsewhere).
+    if len(argv) == 2 and argv[0] == "check-command":
+        return _check_command_cli(argv[1])
+    if len(argv) == 2 and argv[0] == "hook-settings":
+        print(hook_settings_for(argv[1]))
+        return 0
     if len(argv) == 2 and argv[0] == "disallowed-tools":
         if not validate_execution(argv[1]):
             print(
@@ -824,7 +908,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "usage: python -m pantheon.execution wrapper [--repo-root <path>] "
         "<diff|show|log|status> [args...]\n"
-        "       python -m pantheon.execution disallowed-tools <readonly|trusted>",
+        "       python -m pantheon.execution disallowed-tools <readonly|trusted>\n"
+        "       python -m pantheon.execution hook-settings <allowed-tools>\n"
+        "       python -m pantheon.execution check-command <wrapper>   (hook input on stdin)",
         file=sys.stderr,
     )
     return 2

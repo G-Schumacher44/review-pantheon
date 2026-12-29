@@ -93,11 +93,9 @@ with a permissions error, that's the ruleset doing its job, not a bug.
 - [ ] Spot-check `examples/review-gate.yml`'s `uses: G-Schumacher44/review-pantheon@v1` still
       resolves to the tag you just moved `v1` to (`gh api repos/G-Schumacher44/review-pantheon/git/ref/tags/v1`).
 - [ ] `install.sh`'s Way A pins a full commit SHA (`WAY_A_PIN_SHA`/`WAY_A_PIN_RELEASE` near its
-      top), deliberately NOT the `v1` tag — moving `v1` above does not re-pin it. Decide whether
-      this release warrants re-pinning Way A too (resolve the new tag's commit the same way,
-      update both constants, run `tests/test-install.sh` to confirm the generated stub picks it
-      up) — a routine patch release may not need every adopter's generated workflow bumped
-      immediately, but don't let it silently drift indefinitely either.
+      top), deliberately NOT the `v1` tag — moving `v1` above does not re-pin it. A release can't hold its
+      own commit SHA, so re-pin right after every release: resolve the new tag's commit the same way,
+      update both constants, run `tests/test-install.sh`, and merge that to `dev`.
 - [ ] **Bump the Homebrew tap** ([g-schumacher44/homebrew-tap](https://github.com/G-Schumacher44/homebrew-tap),
       `Formula/review-pantheon.rb`): point `url` at the new PyPI sdist and update `sha256`
       (`curl -s https://pypi.org/pypi/review-pantheon/json` → the sdist entry's URL + digest —

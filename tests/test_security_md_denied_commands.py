@@ -28,23 +28,24 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SECURITY_MD = REPO_ROOT / "SECURITY.md"
 
 # The command list lives in one sentence under this heading, as a run of backtick-wrapped, single
-# lowercase words — anchored to exactly that sentence (not the whole paragraph, let alone the
+# lowercase words (or `[`) — anchored to exactly that sentence (not the whole paragraph, let alone the
 # whole file) so unrelated backtick terms nearby (`--allowedTools` in the same sentence, and
 # `readonly` — a TIER name, not a command — in the sentence the end-anchor opens) can never be
 # mistaken for a denied-command name.
 _SECTION_HEADING = "### Built-in read commands denied under `readonly`"
-_LIST_SENTENCE_END = "Under `readonly`"
+_LIST_START = "denied by name: "
+_LIST_SENTENCE_END = "`tree`."
 
 
 def _documented_denied_commands() -> list[str]:
     text = SECURITY_MD.read_text(encoding="utf-8")
-    start = text.index(_SECTION_HEADING) + len(_SECTION_HEADING)
-    end = text.index(_LIST_SENTENCE_END, start)
+    start = text.index(_LIST_START, text.index(_SECTION_HEADING))
+    end = text.index(_LIST_SENTENCE_END, start) + len(_LIST_SENTENCE_END)
     paragraph = text[start:end]
     # Single lowercase-word backtick spans only — excludes flag-shaped (`--allowedTools`) and
     # ENV-VAR-shaped (`GIT_OPTIONAL_LOCKS`) or mixed-case (`readonly`) backtick terms that share
     # this paragraph but are not command names.
-    return re.findall(r"`([a-z]+)`", paragraph)
+    return re.findall(r"`([a-z]+|\[+)`", paragraph)
 
 
 def test_security_md_documented_commands_match_the_live_deny_list_exactly() -> None:

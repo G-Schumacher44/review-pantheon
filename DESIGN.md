@@ -254,36 +254,31 @@ of a persona.
 
 ## Generated per-tool projections (interactive/editor targets)
 
-The provider lanes above run the gate agents (Artemis, Apollo) headless, in CI or from
-`pantheon gate`. The counsel agents (Socrates, Diogenes, Plato) live earlier — in the human loop,
-during planning and design — which means they need to be invocable *inside* a coding-agent
-session, in whatever convention that tool's editor or CLI actually supports. `install.sh`'s
-`--claude`/`--cursor`/`--codex`/`--gemini` flags generate that per-tool artifact at install
-time.
+The provider lanes above run the personas headless, in CI or from `pantheon gate`. The counsel agents
+(Socrates, Diogenes, Plato) live earlier — in the human loop, during planning and design — so you
+should be able to ask for one from inside a coding-agent session, in whatever convention that tool's
+editor or CLI actually supports. `install.sh`'s `--claude`/`--cursor`/`--codex`/`--gemini` flags
+generate that per-tool entry at install time.
 
-This looks, on its face, like the thing rule 4 forbids — a persona's content ending up in more
-than one file. It isn't the same failure, because it isn't the same axis: rule 4 exists to stop
-*hand-maintained* copies from drifting apart, one edited and the other forgotten. Every file
-these flags write is mechanically derived from `agents/*.md` by `install.sh` at install time —
-frontmatter stripped or reshaped to the target tool's schema, the persona body embedded
-verbatim or referenced, and a `GENERATED` header stamped on top.
-There is exactly one place a human edits persona content — `agents/<name>.md` — and every
-projection is generated from it, never hand-edited independently. That's generation, not
-duplication: the artifact repeats, the source of truth doesn't. `install.sh` never overwrites a
-projection that differs from what it would write, so after an upgrade, delete the old files and
-re-run it.
+**An entry starts the review. It never is the review.** A persona that runs inside a session works with
+that session's permissions, whatever its own file says, so nothing here could hold it to the readonly
+tier. Each entry therefore tells the session to run `pantheon`, 0.5.2 or newer, and to show what comes
+back. The persona's instructions stay in the `pantheon` package, and there is one implementation of the
+limits. `install.sh` generates every entry, taking the name and description from `agents/*.md`
+(rule 4), and stamps a `GENERATED` header on top.
+
+`install.sh` replaces a file that 0.5.1 or earlier installed if nobody has edited it. It leaves every
+other file that differs alone and lists it, so delete those yourself and re-run it.
 
 Per-tool support is tiered honestly, not uniformly:
 
-- **Claude Code (`--claude`)** — first-class. The persona files are already valid Claude Code
-  subagent format (YAML frontmatter + body), so they're copied verbatim into
-  `.claude/agents/`. Four canonical skills — `skills/{gate,counsel,spec-driven,design-contract}/SKILL.md`,
-  the single hand-maintained source, the same rule-4 shape applied to skills instead of personas —
-  are copied verbatim into `.claude/skills/<name>/SKILL.md`. A generated `/counsel` command
-  (`.claude/commands/counsel.md`) wraps Socrates, Diogenes, and Plato into one invocation that
-  runs Socrates first on an open decision, the other two on a proposed shape, and synthesizes
-  their verdicts; a generated `/gate` command (`.claude/commands/gate.md`) thin-invokes the
-  installed `gate` skill.
+- **Claude Code (`--claude`)** — first-class. One subagent per persona goes in `.claude/agents/`. Four
+  canonical skills — `skills/{gate,counsel,spec-driven,design-contract}/SKILL.md`, the single
+  hand-maintained source, the same rule-4 shape applied to skills instead of personas — are copied
+  verbatim into `.claude/skills/<name>/SKILL.md`. A generated `/counsel` command
+  (`.claude/commands/counsel.md`) runs `pantheon counsel` and synthesizes the three verdicts; for a
+  plan that isn't committed yet, it commits it in a temporary worktree first. A generated `/gate`
+  command (`.claude/commands/gate.md`) thin-invokes the installed `gate` skill.
 - **Cursor, Codex, Gemini (`--cursor`/`--codex`/`--gemini`)** — best-effort, same posture the
   provider lanes already take with unverified CLIs: each tool's repo-level custom-command (or
   closest equivalent) convention was checked against that tool's own current official docs
@@ -297,13 +292,14 @@ Per-tool support is tiered honestly, not uniformly:
 
 | Tool | What's generated | Status |
 |---|---|---|
-| **Claude Code** (`--claude`) | All five personas copied verbatim into `.claude/agents/`; the four canonical skills (`gate`, `counsel`, `spec-driven`, `design-contract`) copied verbatim into `.claude/skills/<name>/`; a generated `/counsel` command (`.claude/commands/counsel.md`) that runs Socrates first, then Diogenes + Plato, and synthesizes the verdicts; a generated `/gate` command (`.claude/commands/gate.md`) that thin-invokes the `gate` skill. | **Verified, first-class.** The personas are already this format; skills follow the documented [Skills](https://code.claude.com/docs/en/skills) `SKILL.md` convention (`.claude/skills/<name>/SKILL.md`, project or user scope); `/counsel` and `/gate` follow the documented [slash-command](https://docs.claude.com/en/docs/claude-code/slash-commands) convention. |
-| **Cursor** (`--cursor`) | All five personas as native subagents, `.cursor/agents/*.md` (frontmatter adapted to Cursor's schema). | **Verified against current official docs** ([cursor.com/docs/subagents](https://cursor.com/docs/subagents), Cursor 2.4+). Best-effort: not integration-tested against a live Cursor install in this repo's CI. |
-| **Codex CLI** (`--codex`) | All five personas as Codex Skills, `.agents/skills/<name>/SKILL.md`. | **Verified against current official docs** ([developers.openai.com/codex/skills](https://developers.openai.com/codex/skills)). Codex has no repo-level "custom command" convention, so Skills is used instead of inventing one. Best-effort: not integration-tested against a live Codex install. |
-| **Gemini CLI** (`--gemini`) | All five personas as custom commands, `.gemini/commands/<name>.toml`. | **Verified against official docs** ([custom-commands.md](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md)). Best-effort: not integration-tested against a live Gemini CLI install. |
+| **Claude Code** (`--claude`) | A subagent per persona in `.claude/agents/`; the four canonical skills (`gate`, `counsel`, `spec-driven`, `design-contract`) copied verbatim into `.claude/skills/<name>/`; a generated `/counsel` command (`.claude/commands/counsel.md`) that runs `pantheon counsel` and synthesizes the verdicts; a generated `/gate` command (`.claude/commands/gate.md`) that thin-invokes the `gate` skill. | **Verified, first-class.** Subagents follow the documented [subagent](https://code.claude.com/docs/en/sub-agents) format; skills follow the documented [Skills](https://code.claude.com/docs/en/skills) `SKILL.md` convention (`.claude/skills/<name>/SKILL.md`, project or user scope); `/counsel` and `/gate` follow the documented [slash-command](https://docs.claude.com/en/docs/claude-code/slash-commands) convention. |
+| **Cursor** (`--cursor`) | A native subagent per persona, `.cursor/agents/*.md`. | **Verified against current official docs** ([cursor.com/docs/subagents](https://cursor.com/docs/subagents), Cursor 2.4+). Best-effort: not integration-tested against a live Cursor install in this repo's CI. |
+| **Codex CLI** (`--codex`) | A Codex Skill per persona, `.agents/skills/<name>/SKILL.md`. | **Verified against current official docs** ([developers.openai.com/codex/skills](https://developers.openai.com/codex/skills)). Codex has no repo-level "custom command" convention, so Skills is used instead of inventing one. Best-effort: not integration-tested against a live Codex install. |
+| **Gemini CLI** (`--gemini`) | A custom command per persona, `.gemini/commands/<name>.toml`. | **Verified against official docs** ([custom-commands.md](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/custom-commands.md)). Best-effort: not integration-tested against a live Gemini CLI install. |
 
-Claude's `/counsel` is the only generated synthesis command — for the other tools, invoke the
-counsel personas individually and reason across their verdicts yourself.
+Claude's `/counsel` is the only generated synthesis command — for the other tools, ask for the
+counsel personas individually and reason across their verdicts yourself. All four need the `pantheon`
+CLI and Claude Code, which `pantheon` runs the review with.
 
 </details>
 
@@ -519,7 +515,9 @@ history, not here — a contract describes what's true now, not how it got that 
     validation. `pantheon.execution.disallowed_tools_for()` emits a deny rule per entry in
     `DENIED_BUILTIN_BASH_COMMANDS`, and deny beats allow in Claude Code's own precedence, so each
     of those commands is forced back through a permission decision that `readonly`'s allowlist
-    then fails closed on. The list covers the commands named here, not every command that only reads.
+    then fails closed on. The list is the second line. The first is a `PreToolUse` hook, passed with
+    `--settings` on both surfaces (`pantheon.execution.hook_settings_for`): it refuses every Bash call
+    except a single plain call of the wrapper, and refuses that too if it can't run.
     `git` is denied deliberately, which forces every git read through the wrapper; the wrapper is
     invoked by its own absolute path, never a bareword `git`, so the two
     prefixes are disjoint by construction and a fixture asserts no deny entry shadows the
@@ -569,8 +567,8 @@ history, not here — a contract describes what's true now, not how it got that 
     substitution is told.
   - This tiering applies to the Claude lane only, the one integration-tested lane, on both surfaces
     that invoke it (the CLI, the Action). The Codex, Gemini and Cursor lanes run with whatever limits
-    that tool and the operator's settings for it impose; `pantheon` sets none and prints a warning
-    before it runs one.
+    that tool and the operator's settings for it impose; `pantheon` sets none, so the CLI
+    refuses to run one unless `--execution trusted` is typed.
   - **What the wrapper closes today, in full: `pantheon/execution.py`'s own module docstring**
     is the single canonical enumeration (every git config key, attribute, or environment
     variable that names an executable or a write target, checked against git's own docs for
@@ -594,8 +592,10 @@ history, not here — a contract describes what's true now, not how it got that 
      parameter) — nothing repo-local for a provider's own startup-time scan to find. The agent
      still reaches repo content exclusively through the readonly git wrapper (told the real
      repo root via a fixed `--repo-root` literal baked into its own Bash-tool permission prefix
-     — see `pantheon.cli._wrapper_invocation`) and explicit `Read`/`Grep`/`Glob` calls against
-     the repo root's own advertised absolute path (the prompt's Run-context block).
+     — see `pantheon.cli._wrapper_invocation`) and `Read`/`Grep`/`Glob` calls on a copy of the
+     repo's tracked files as of the reviewed commit (`pantheon/snapshot.py`), whose absolute path the
+     prompt's Run-context block gives. The copy is made for the run and deleted after it. It has no
+     ignored, untracked or uncommitted files, and no symlinks.
   2. **`--bare` is not passed, on any credential path.** It breaks `--json-schema`-driven
      structured output (issue #26 item 3); see `pantheon.providers._claude`'s own docstring for
      the evidence. The neutral `cwd` above is the PRIMARY, unconditional control this whole vector
@@ -646,6 +646,11 @@ history, not here — a contract describes what's true now, not how it got that 
     step is destructive to a consuming repo's own tracked `.claude/`/`.mcp.json`/`CLAUDE.md`
     content, the opposite of this action's zero-footprint promise. It relies entirely
     on the upstream action's own native protection.
+
+    Under `readonly` the action also passes `--tools`, `--strict-mcp-config` and `--setting-sources local`,
+    so the settings of the runner's own user and of the repo don't join the rules above. The reviewers
+    don't get the repo's `CLAUDE.md` either, the same as on the CLI: house rules belong in
+    `REVIEW_RULES.md`.
 
     Fixtures (`tests/test-action-refs.sh`): `--bare` asserted ABSENT; no step named "Scrub Claude
     auto-discovery surface" exists — and, checked more broadly than just that one step name, the
@@ -736,8 +741,8 @@ Only three things differ. Everything else is the same code path:
 place a naive implementation goes wrong: `base_sha` is what every base-pinned read resolves
 against — `gate.conf`'s `execution=`/`provider=`/`agents=`, `REVIEW_RULES.md` and the spec.
 (Personas come from the installed package.) Anchoring it to the merge-base instead would gate a
-branch cut *before* the base tightened its policy under the **stale, weaker** policy — a branch old enough to predate
-`execution=readonly` would launch its agents with full trusted Bash. Note the honest limit:
+branch cut *before* the base tightened its policy under the **stale, weaker** policy — a branch old enough
+to predate a house rule would be reviewed without it. Note the honest limit:
 `--branch` never fetches, so this is the LOCAL `origin/BASE` as of your last fetch — run
 `git fetch` first if the base has moved. The diff still uses
 merge-base semantics (three-dot), so a review covers what the branch changed rather than what the
@@ -749,10 +754,10 @@ Two fail-closed refusals are specific to `--branch`:
 - **`origin/BASE` missing locally** — fetch it or name the right base. It never silently diffs
   against a different base.
 
-Honest limit: "this gate reads commits, not the dirty tree" describes the DIFF only. Agents
-receive the repo root and can `Read`/`Grep` the working tree directly, so an uncommitted edit can
-influence a verdict stamped with a `head_sha` that does not contain it. `--branch` warns loudly
-when the tree is dirty rather than refusing, since reviewing mid-edit is sometimes deliberate.
+This gate reads commits, not the dirty tree. `--branch` warns loudly when the tree is dirty rather than
+refusing, since reviewing mid-edit is sometimes deliberate. Under `trusted` the agents work in the tree
+itself, so there an uncommitted edit can influence a verdict stamped with a `head_sha` that does not
+contain it.
 
 ## Surface differences
 
@@ -929,6 +934,7 @@ pantheon/                  the CLI — `pantheon gate`/`pantheon counsel`, stdli
                              verdict.py    the ONE verdict-decision implementation, called by
                                            the CLI and the Action surface
                              evidence.py   did the run open the change ("Evidence of a review")
+                             snapshot.py   the copy of the repo a readonly review reads
                              specs.py      which specs Apollo is given ("Apollo's specs")
                              render.py     the combined-PR-comment renderer
                              jqjson.py     the one jq-compatible JSON parse/serialize boundary

@@ -427,6 +427,7 @@ def default_allowed_tools(repo_root: str | None = None) -> str:
 #   --tools            the four tools a review uses. Naming Grep and Glob here is also what turns them on.
 #   --setting-sources  "" loads no user, project or local settings. Managed settings still apply.
 #   --strict-mcp-config  no MCP servers.
+# _claude adds --settings with the hook that refuses every command but the git wrapper.
 _READONLY_ISOLATION_FLAGS: tuple[str, ...] = (
     "--tools",
     "Bash,Read,Grep,Glob",
@@ -1021,6 +1022,7 @@ def _claude(
     argv = [claude_bin, "-p", prompt, "--allowedTools", tools]
     if deny_tools:
         argv += ["--disallowedTools", deny_tools, *_READONLY_ISOLATION_FLAGS]
+        argv += ["--settings", execution.hook_settings_for(tools)]
     argv += ["--permission-mode", "dontAsk"]
     argv += ["--model", model or DEFAULT_CLAUDE_MODEL]
     # --verbose makes `--output-format json` print every message of the run instead of only the
@@ -1184,7 +1186,8 @@ def provider_run(
 
 # ---------------------------------------------------------------------------------------------
 # CLI — a thin black-box seam for ad hoc/manual verification (this module has no dedicated
-# fixture suite, see this module's own docstring for why):
+# fixture suite, see this module's own docstring for why). Not a way to review a change: it reads the
+# folder it is given as it is, with the tools it is given. `pantheon gate` does the limiting.
 #   python -m pantheon.providers run <provider> <model> <prompt-file> [allowed-tools] [timeout] \
 #       [repo-root] [neutral-cwd]
 # Prints the raw output on success (exit 0); prints the ProviderError message to stderr and

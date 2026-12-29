@@ -36,6 +36,7 @@ the full rationale.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -696,3 +697,115 @@ def test_the_git_wrapper_never_repeats_a_path_outside_the_repo(args: list[str]) 
 @pytest.mark.parametrize("args", [["show", "HEAD:src/app.py"], ["log", "origin/main..HEAD"], ["show", "a..b/c"]])
 def test_the_git_wrapper_still_takes_ranges_and_repo_paths(args: list[str]) -> None:
     assert execution.build_readonly_argv(args)[-1] == args[-1]
+
+
+# --- the hook on every readonly Bash call -------------------------------------------------------
+
+WRAPPER = "/opt/p/bin/pantheon-git-readonly wrapper --repo-root '/tmp/my repo'"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "diff a1b2c3...d4e5f6",
+        "diff --stat refs/review-gate/base...refs/review-gate/head 2>&1",
+        "show HEAD~1:src/app.py",
+        "show 'HEAD:app/(group)/[id]/page & more.tsx'",
+        'show "HEAD:docs/a b; c.md"',
+        "show HEAD:docs/caf\u00e9.md",
+        "log -U0 --oneline",
+        "status --short ",
+    ],
+)
+def test_the_hook_allows_a_plain_wrapper_call(arguments: str) -> None:
+    assert execution.is_wrapper_call(f"{WRAPPER} {arguments}", WRAPPER)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "",
+        "id",
+        WRAPPER,
+        f"\u00a0{WRAPPER} log",
+        f"{WRAPPER}2 log",
+        f"id; {WRAPPER} log",
+        f"X=1 {WRAPPER} log",
+        *(
+            f"{WRAPPER} log {rest}"
+            for rest in (
+                "; id",
+                "&& id",
+                "| id",
+                "& id",
+                "\nid",
+                "\rid",
+                "$(id)",
+                "`id`",
+                '"$(id)"',
+                "$HOME",
+                "<(id)",
+                "> out",
+                "2>&1 > out",
+                "2>&1; id",
+                "~/.*",
+                "a:~/x",
+                "/etc/*",
+                "/etc/ss?",
+                "/etc/[a-z]",
+                "{a,b}",
+                "\\; id",
+                "'a",
+                "'a' \"b' ; id #\"'",
+            )
+        ),
+    ],
+)
+def test_the_hook_refuses_everything_else(command: str) -> None:
+    assert not execution.is_wrapper_call(command, WRAPPER)
+
+
+def _run_hook(settings: str, stdin: str) -> int:
+    command = json.loads(settings)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    return subprocess.run(["sh", "-c", command], input=stdin, text=True, capture_output=True, check=False).returncode
+
+
+def test_the_hook_fails_closed() -> None:
+    settings = execution.hook_settings_for(execution.allowed_tools_for("readonly", WRAPPER, "/tmp/my repo"))
+    call = json.dumps({"tool_input": {"command": f"{WRAPPER} log"}})
+    assert _run_hook(settings, call) == 0
+    for stdin in ("", "[]", "{}", '{"tool_input": {"command": ["id"]}}', call.replace("log", "log;id")):
+        assert _run_hook(settings, stdin) == 2, stdin
+    # Exit 2 is the only status that refuses a call, so a hook that can't start has to end in it too.
+    assert _run_hook(settings.replace("execution.py", "gone.py"), call) == 2
+    # No wrapper in the allow list means nothing to let through.
+    assert _run_hook(execution.hook_settings_for("Read"), call) == 2
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        ":.env",
+        ":0:.env",
+        "stash",
+        "stash@{0}",
+        "stash@{0}^3:x",
+        "stash^3:x",
+        "refs/stash:x",
+        "HEAD..stash",
+        "^stash",
+        "@{1}",
+        "STASH",
+        "MERGE_AUTOSTASH",
+        "rebase-merge/autostash:x",
+    ],
+)
+@pytest.mark.parametrize("subcommand", ["show", "log"])
+def test_the_wrapper_shows_commits_only(subcommand: str, arg: str) -> None:
+    with pytest.raises(execution.WrapperRefused, match="commits only"):
+        execution.build_readonly_argv([subcommand, arg])
+
+
+@pytest.mark.parametrize("arg", ["HEAD:src/stash", "HEAD:a@{b}.txt", "feature/stash-fix", "stashed", "HEAD^{tree}"])
+def test_the_wrapper_still_takes_names_that_only_look_like_a_stash(arg: str) -> None:
+    assert execution.build_readonly_argv(["show", arg])[-1] == arg
