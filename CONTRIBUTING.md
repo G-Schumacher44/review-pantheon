@@ -76,6 +76,7 @@ Without `gh`, it looks up the repositories cloned beside this one and says that 
 
 It also stops text that it can't read before the command runs, like a PR body that another command
 builds. Write the text to a file first, or run the two steps as separate commands.
+For text that a script builds, it only warns.
 
 To let through text that is fine here, add that exact text on its own line in `.public-text-allow`
 at the root of the repo. The files in `.claude/` are copies. The maintainer keeps and tests the
