@@ -655,7 +655,8 @@ class Post:
     def unpushed(self, heads, known, state):
         """Commits that would leave this computer: their messages and every line they add."""
         self.unseen = state.run["unseen"]
-        self.diffs.append(["log", "--no-color", "--no-ext-diff", "-U0", "-p", "--format=%x00commit %h%n%B%x00",
+        # --cc: a merge shows only the lines that none of its parents had. Without it a merge shows nothing.
+        self.diffs.append(["log", "--no-color", "--no-ext-diff", "-U0", "-p", "--cc", "--format=%x00commit %h%n%B%x00",
                            *heads, *(["--not"] if known else []), *known])
 
 
@@ -871,7 +872,7 @@ def git_command(cmd, args, state):
     if i >= len(args):
         return
     sub, args = args[i].text, args[i + 1:]
-    if sub == "add":
+    if sub in ("add", "stage"):
         _, paths = options(args, set())
         state.staged.append((cwd, [p.text for p in paths] or ["."]))
     elif sub in ("checkout", "switch"):
@@ -884,7 +885,10 @@ def git_command(cmd, args, state):
             state.run["changed"] = True                             # files taken from another commit
     elif sub in ("stash", "apply", "restore", "reset"):
         state.run["changed"] = True
-    elif sub in ("cherry-pick", "revert", "am") or sub == "merge" and not from_remote(args, cwd):
+        state.run["unseen"] |= sub == "reset" and bool(cwd) and brings_local(args, cwd)
+    elif sub in ("cherry-pick", "revert", "am") or sub == "merge" and not from_remote(args, cwd) \
+            or sub in ("rebase", "pull") and cwd and brings_local(args, cwd) \
+            or sub == "branch" and {"-f", "--force"} & {a.text for a in args}:
         state.run["unseen"] = True
     if sub in ("commit", "tag", "merge", "notes"):
         git_message(cmd, sub, args, cwd, state)
@@ -901,6 +905,14 @@ def from_remote(args, cwd):
     refs = options(args, {"-m", "-F", "-s", "-X", "--strategy", "--strategy-option", "--into-name"})[1]
     known = tuple(f"{r}/" for r in remotes(cwd)) if cwd else ()
     return bool(refs) and bool(known) and all(r.text.startswith(known) or r.text == "FETCH_HEAD" for r in refs)
+
+
+def brings_local(args, cwd):
+    """`git rebase work`: commits of a branch that may never have been on GitHub. Not `origin/main`, HEAD or a file."""
+    refs = [r.text for r in options(args, {"-X", "-s", "--onto", "-x", "--exec"})[1]]
+    known = tuple(f"{r}/" for r in remotes(cwd))
+    return "." in refs[:1] or any(not r.startswith(("HEAD", "@", *known)) and r not in remotes(cwd) and resolves(cwd, r)
+                                  for r in refs[:1])
 
 
 def coming_files(cwd, paths, state):
@@ -974,6 +986,7 @@ def git_push(args, cwd, state):
     if names & {"--delete", "-d", "--dry-run", "-n"}:
         return
     rem = remotes(cwd) if cwd else {}
+    rest = [w for f, w in flags if f == "--repo" and w] + rest      # `git push --repo=origin work`
     if rest:
         remote = rest[0].text
     else:
@@ -986,6 +999,15 @@ def git_push(args, cwd, state):
         return                                                      # a folder on this computer
     post = Post("push", slug_of(url), cwd)
     refs, heads = [r.text.lstrip("+") for r in rest[1:]], []
+    if not refs and cwd:                                            # what git's settings push when no branch is named
+        refs = [r.lstrip("+") for r in (git(cwd, "config", "--get-all", f"remote.{remote}.push") or "").split()]
+        if (git(cwd, "config", "push.default") or "").strip() == "matching" and not refs:
+            refs = ["refs/heads/*"]
+        if (git(cwd, "config", "--bool", f"remote.{remote}.mirror") or "").strip() == "true":
+            names.add("--mirror")
+    if any("*" in r for r in refs):
+        names |= {"--tags" if r.startswith("refs/tags") else "--branches" for r in refs if "*" in r}
+        refs = [r for r in refs if "*" not in r] or ["HEAD"]
     if not refs or "HEAD" in refs:
         here = state.branch or (git(cwd, "symbolic-ref", "--short", "HEAD") if cwd else "")
         post.add("the branch name", (here or "").strip())
@@ -1000,6 +1022,8 @@ def git_push(args, cwd, state):
     if names & {"--all", "--branches", "--mirror"}:
         heads.append("--branches")
     if names & {"--tags", "--mirror", "--follow-tags"}:
+        if "--follow-tags" in names and not heads:
+            heads.append(state.head)                                # those tags go along with the branch
         heads.append("--tags")
     kinds = [f"refs/{k}" for h, k in (("--branches", "heads"), ("--tags", "tags")) if h in heads]
     for name in (git(cwd, "for-each-ref", "--format=%(refname:lstrip=2)", *kinds) or "").split() if cwd and kinds else ():
@@ -1311,14 +1335,16 @@ def added_lines(cwd, args):
         if big:
             raise Unread(f"{big} is over {MAX_FILE // 1_000_000} MB")
         return texts, []
-    messages, lines, spots, size, name, number = [], [], [], 0, "", 0
+    messages, lines, spots, size, name, number, plus = [], [], [], 0, "", 0, "+"
     for k, chunk in enumerate((out or "").split("\0")):
         if k % 2:                                                   # between two NULs: a message
             head, _, body = chunk.partition("\n")
             messages.append((f"the message of {head}", body))
             continue
-        for line in chunk.splitlines():
-            if line.startswith("+++ "):
+        for line in chunk.split("\n"):
+            if line.startswith("diff "):
+                plus = "+"
+            elif line.startswith("+++ "):
                 name = line[6:] if line.startswith("+++ b/") else line[4:]
                 spots.append((size, name))
                 lines.append(name)
@@ -1326,11 +1352,14 @@ def added_lines(cwd, args):
             elif line.startswith("@@"):
                 m = re.search(r"\+(\d+)", line)
                 number = int(m.group(1)) if m else 0
-            elif line.startswith("+"):
+                plus = "+" * max(1, len(line) - len(line.lstrip("@")) - 1)          # a merge has one mark per parent
+            elif line.startswith(plus):
                 spots.append((size, f"{name}:{number}"))
-                lines.append(line[1:])
-                size += len(line)
+                lines.append(line[len(plus):])
+                size += len(lines[-1]) + 1
                 number += 1
+            elif len(plus) > 1 and "-" not in line[:len(plus)]:
+                number += 1                                         # in a merge: a line that one parent already had
     return messages, [("\n".join(lines), spots)] if lines else []
 
 
