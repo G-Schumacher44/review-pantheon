@@ -497,8 +497,8 @@ if python3 -c "import pantheon.cli" >/dev/null 2>&1; then
   # word already appears in the --provider flag help, so a check on it alone stays green even
   # with the whole tier paragraph deleted (Codex finding: green-by-construction). Both fragments
   # are single-line in the rendered epilog, so the greps survive argparse's wrapping.
-  if grep -qF "tool-scoping mechanism" <<<"$gate_help" \
-     && grep -qF "no equivalent restriction" <<<"$gate_help" \
+  if grep -qF "Only the claude lane can do that" <<<"$gate_help" \
+     && grep -qF -- "--execution trusted. trusted restores full Bash" <<<"$gate_help" \
      && ! grep -qF "safe against untrusted" <<<"$gate_help"; then
     pass "pantheon gate --help: tier safety note is scoped to the claude lane (no blanket safety claim)"
   else

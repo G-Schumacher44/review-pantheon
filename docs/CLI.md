@@ -20,7 +20,8 @@ venv — see [SETUP.md](SETUP.md).
 pantheon --version
 pantheon gate (--pr <number> | --branch [BASE]) [--provider <lane>]
               [--agents "artemis apollo"] [--execution readonly|trusted] [--dry-run]
-pantheon counsel (--pr <number> | --branch [BASE]) [--provider <lane>] [--dry-run]
+pantheon counsel (--pr <number> | --branch [BASE]) [--provider <lane>]
+                 [--execution readonly|trusted] [--dry-run]
 ```
 
 `pantheon --version` prints the installed `review-pantheon` version and exits 0 — the value is
@@ -35,9 +36,9 @@ branch you are standing on, **before any PR exists**, and prints the verdict ins
 |---|---|---|---|
 | `--pr <number>` | one of | — | The PR to review. Digits only — anything else fails closed before any network call. |
 | `--branch [BASE]` | one of | `origin/HEAD`, else `main` | Review `merge-base(origin/BASE, HEAD)...HEAD` — the current branch's own diff. Needs no PR, no `gh`, and no push; works offline against an already-fetched `origin/BASE`. Prints the verdict to stdout and posts nothing. See [Pre-PR mode](#pre-pr-mode---branch). |
-| `--provider <lane>` | no | `gate.conf`'s `provider=`, else `claude` | Provider lane in `pantheon.providers` (`claude`, `codex`, `gemini`, `cursor`). Unknown lane name fails fast. |
+| `--provider <lane>` | no | `gate.conf`'s `provider=`, else `claude` | Provider lane in `pantheon.providers` (`claude`, `codex`, `gemini`, `cursor`). Unknown lane name fails fast. Every lane but `claude` also needs `--execution trusted`. |
 | `--agents "a b c"` | no | `gate.conf`'s `agents=`, else `"artemis apollo"` | Space-separated agent list. Each name must be one of `artemis apollo diogenes plato socrates`; an empty resolved list is a hard error. |
-| `--execution <tier>` | no | `gate.conf`'s `execution=` (base-pinned — see below), else `readonly` | `readonly` restricts Bash to the read-only git wrapper; `trusted` restores full Bash. See [Execution tiers](#execution-tiers-readonly-vs-trusted). |
+| `--execution <tier>` | no | `readonly` | `readonly` restricts Bash to the read-only git wrapper; `trusted` restores full Bash. Only this flag can turn `trusted` on. See [Execution tiers](#execution-tiers-readonly-vs-trusted). |
 | `--dry-run` | no | off | Builds prompts and prints the would-be comment; calls no provider, posts nothing, records no `reviewed_sha` for the PR. Can still bootstrap an empty `.review-gate-state.json` — see [caveat below](#the-state--follow-up-model). |
 | `-h`, `--help` | no | — | Prints usage and exits 0. |
 
@@ -76,7 +77,7 @@ install `gate.conf` for you — copy [`gate.conf.example`](../gate.conf.example)
 | `rules_file` | `REVIEW_RULES.md` | Path (relative to target repo root) to the house-rules file. See [REVIEW_RULES.example.md](../REVIEW_RULES.example.md). |
 | `spec_file` | `DESIGN.md` | Governing spec doc, read from the base commit — Apollo-only context. He is told when it's missing. He also gets the repo's other specs, with the ones the PR names or edits marked; a `Spec: <path>` line in the description names one outright. Set `spec_file=` (empty) to disable the governing one. |
 | `agents` | `artemis apollo` | Space-separated panel for the standard gate. |
-| `execution` | `readonly` | `readonly` or `trusted` — see below. |
+| `execution` | `readonly` | `readonly` or `trusted`. From 0.5.2, `trusted` here only prints a reminder: the review runs `readonly` unless you type `--execution trusted`. |
 
 **Two keys are read differently from the rest, deliberately.** `execution=`/`provider=`/
 `rules_file=`/`spec_file=`/`agents=` — every key that shapes gate BEHAVIOR — are read from the
@@ -99,7 +100,7 @@ file-execution vector to worry about in the first place.
 `readonly` is the default on every surface that invokes Claude — the CLI (`pantheon.providers`'
 claude lane) and the published action (`action.yml`), which every workflow-file install method
 inherits since it's the only implementation now (issue #36). Both configure the identical
-`Bash(<wrapper path> *)` allowlist plus `--permission-mode dontAsk`, routing every Bash call
+`Bash(<wrapper path> *)` allowlist plus `--permission-mode dontAsk`, routing git reads
 through `pantheon/execution.py`'s wrapper instead of a bare `git` prefix pattern (a prefix match
 can't distinguish `git diff` from `git diff --output=tracked-file`, which git's own docs describe
 as a write).
@@ -133,19 +134,15 @@ docstring and `tests/test-git-readonly-wrapper.sh`.
 
 </details>
 
-**The built-in bypass — now denied under `readonly`.** Claude Code auto-approves a built-in set of
-read commands before `--allowedTools` is consulted, in every permission mode: `ls`, `cat`, `echo`,
-`pwd`, `head`, `tail`, `grep`, `rg`, `egrep`, `fgrep`, `find`, `wc`, `which`, `diff`, `stat`, `du`, `cd`, and bare
-read-only `git` forms. Those never reach the wrapper, so none of the forced-environment
-protections above applied to them.
+**Nothing but the wrapper runs under `readonly`.** Claude Code approves some read commands by itself,
+before `--allowedTools` is consulted. So a hook checks every command first and refuses all but a single
+plain call of the wrapper, and a deny list backs it up. See
+[SECURITY.md](../SECURITY.md#built-in-read-commands-denied-under-readonly). If you see a command refused
+under `readonly` that you expected to work, this is why, and it is intended; `trusted` restores full Bash.
 
-`readonly` now emits an explicit deny rule for each — deny beats allow in Claude Code's own
-precedence — so a bare `git status` or `cat` is refused rather than auto-approved. If you see a
-command refused under `readonly` that you expected to work, this is why, and it is intended;
-`trusted` restores full Bash.
-
-**What a review can read.** Under `readonly`, `Read`, `Grep` and `Glob` work inside the repo under review
-only, and never in a `.git` folder. The review also ignores your own Claude Code permission rules, extra
+**What a review can read.** Under `readonly`, `Read`, `Grep` and `Glob` work on a copy of the tracked files
+as of the reviewed commit, and nowhere else. Ignored, untracked and uncommitted files aren't in it. A
+symlink shows up as a small file holding its target. Submodules and files over 10 MB are left out. The review also ignores your own Claude Code permission rules, extra
 folders, hooks and MCP servers. If you sign in through a setting such as `apiKeyHelper`, or point Claude
 Code at a cloud provider in `settings.json`, set the matching environment variable instead. See
 [SECURITY.md's "Execution tiers"](../SECURITY.md#execution-tiers) for the full scope note and
@@ -153,12 +150,14 @@ remaining limits.
 
 **Provider-lane caveat.** This tiering is Claude-specific. `pantheon.providers`' codex/gemini/
 cursor lanes invoke their own CLIs directly and never consume the wrapper, and `pantheon` sets **no
-limits on what their agents read or run**. It prints a warning before it runs one. They get the same
+limits on what their agents read or run**. So from 0.5.2 they run only when you type
+`--execution trusted`, even if `gate.conf` names one. They get the same
 fail-closed verdict handling as every lane (schema validation, the blocker invariant, `UNVERIFIED` on
 anything malformed), but don't use one on a change from someone you don't trust. See
 DESIGN.md's "Security posture" section, "Tiered tool execution."
 
-**When to flip `trusted`.** `execution=trusted` (or `--execution trusted`) restores full Bash.
+**When to flip `trusted`.** `--execution trusted` restores full Bash. It has to be typed for each run:
+a repo's `gate.conf` can't turn it on, so you never have to read that file before reviewing in a repo.
 Reserve it for reviewing your own repo's own PRs from your own checkout — this repo's own CI
 self-reviews its PRs exactly that way. Never point `trusted` at a fork PR you don't control:
 reviewing untrusted content is the whole reason `readonly` exists. **The read-only discipline
@@ -189,7 +188,9 @@ the file will sit untracked-but-visible and can get accidentally `git add -A`'d 
   posted.
 - **A different, newer head SHA recorded** → follow-up mode: the diff range narrows to
   `<reviewed_sha>..<head_sha>` instead of the full PR, and the prompt tells the agent to read its
-  own prior comment first rather than re-auditing everything.
+  own prior comment first rather than re-auditing everything. Under `readonly` the agent has no way
+  to fetch that comment, so the review covers only the new commits and earlier yellow findings aren't
+  carried forward.
 - **Force-push / rebase / history rewrite since the recorded SHA** → `pantheon gate` checks
   ancestry (`git merge-base --is-ancestor`), not just that the old SHA still exists as a fetchable
   object (it can be fetchable and no longer an ancestor). When ancestry fails, it falls back to
@@ -260,10 +261,11 @@ is why it is a separate mode rather than a flag:
 | Exit code | 0 green/yellow, 1 otherwise | same |
 | Dedupe state | records `reviewed_sha` | none — every run is deliberate |
 
-**Everything security-critical is shared, not reimplemented.** Personas, the verdict decider,
-house rules, the spec and `gate.conf` are still read from a **base-anchored commit**, never your
-working tree — `pantheon.basepin` takes a SHA and does not care where it came from. In PR mode
-that SHA is the PR's base commit; in branch mode it is `origin/BASE`'s **tip** — deliberately
+**Everything security-critical is shared, not reimplemented.** House rules, the spec and the
+`gate.conf` keys that shape gate behavior are read from a **base-anchored commit**. Personas and the
+verdict decider come from your installed package. None of them come from your working tree —
+`pantheon.basepin` takes a SHA and does not care where it came from. In PR mode that SHA is the
+PR's base commit; in branch mode it is `origin/BASE`'s **tip** — deliberately
 not the merge-base, so the branch under review can't select an older policy by choosing its
 fork point (the merge-base anchors only the *diff range*). Only three things differ between the
 modes: base resolution, the prompt header, and where the verdict goes.
@@ -287,8 +289,9 @@ pantheon gate --pr 42 --dry-run
 ```
 
 Real `gh pr view`, real fetched refs, real diff range and docs-only/follow-up detection, real
-prompt assembly per agent — right up to the point of calling a provider. Prints, per agent, the
-command it *would* run and the comment it *would* post, to stdout only. Zero tokens, zero risk to
+prompt assembly per agent — right up to the point of calling a provider. Prints one line per agent
+to stderr (provider, model, prompt path) and the comment it *would* post to stdout. Zero tokens,
+zero risk to
 the PR (nothing posted, no PR ever recorded as reviewed) — though it does bootstrap an empty
 `.review-gate-state.json` if one doesn't exist yet, see [the state/follow-up
 model](#the-state--follow-up-model)'s caveat. Full walkthrough:
@@ -317,8 +320,8 @@ pantheon gate --pr 42
 
 Same command — follow-up mode is automatic, keyed off `.review-gate-state.json`. If PR #42's
 head has moved since the last recorded `reviewed_sha`, this run reviews only the incremental
-diff and tells the agent to read its own prior comment first (or the full diff again, loudly, if
-the head was force-pushed past the recorded SHA — see [The state/follow-up
+diff (or the full diff again, loudly, if the head was force-pushed past the recorded SHA — see [The
+state/follow-up
 model](#the-state--follow-up-model)).
 
 </details>
@@ -330,7 +333,8 @@ model](#the-state--follow-up-model)).
 pantheon gate --pr 42 --agents "socrates diogenes plato"
 ```
 
-The counsel agents' natural home is the planning conversation, before anything is merge-gated —
+`pantheon counsel --branch` does the same for a branch and posts nothing. The counsel agents' natural
+home is the planning conversation, before anything is merge-gated —
 running them through `pantheon gate` against a PR is the documented exception, not the default
 workflow (see README's ["The panel"](../README.md#the-panel)).
 
@@ -352,10 +356,11 @@ automatically in CI) and your own `gate.conf`/CI wiring, not something this CLI 
 <summary>Provider switch</summary>
 
 ```bash
-pantheon gate --pr 42 --provider codex
+pantheon gate --pr 42 --provider codex --execution trusted
 ```
 
-Or set `provider=codex` in `gate.conf` to make it the default for that repo. Only `claude` is
+Or set `provider=codex` in `gate.conf` to make it the default for that repo. You still type
+`--execution trusted`, because this lane has no limits of ours. Only `claude` is
 integration-tested; `codex`, `gemini`, `cursor` are best-effort — each asserts its own CLI is on
 `PATH` and is unverified against your installed version, and (per [Execution
 tiers](#execution-tiers-readonly-vs-trusted) above) carries no readonly-tier tool restriction at

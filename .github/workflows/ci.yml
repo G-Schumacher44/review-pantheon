@@ -2,13 +2,10 @@
 # and lints every shell script, byte-compiles every Python module, and runs the verdict-decision
 # and combined-comment-renderer fixture tests.
 #
-# The review.yml gate (lint-and-test/setup-smoke) does NOT run against itself — that requires
-# CLAUDE_CODE_OAUTH_TOKEN and REVIEW_GATE_ENABLED, which this repo doesn't set for its own CI.
-# The published composite action (action.yml) is similarly untestable end-to-end until this
-# repo is public (see DESIGN.md's "Published action" section) — the
-# composite-action-self-check job below covers what CAN be verified without that: YAML
-# validity, that every file it references actually exists, and (only when a token happens to
-# be present) an optional live run against this repo's own PRs.
+# This repo's PRs are gated by review-gate.yml, which runs the released action (`@v1`). The
+# composite-action-self-check job below covers the action at the PR's own commit: YAML validity,
+# that every file it references actually exists, and, when the token secret is present, a live run
+# against the PR.
 name: ci
 
 on:
@@ -169,7 +166,7 @@ jobs:
       #   2. `${{ }}` interpolated into a `run:` block — the expression engine substitutes BEFORE
       #      bash parses, so model-authored prose becomes script text (RCE in a job holding
       #      CLAUDE_CODE_OAUTH_TOKEN). Values must travel via `env:` and be read as "$VAR".
-      - name: Guard both Action surfaces against expression-injection shapes
+      - name: Guard the Action surface against expression-injection shapes
         run: python3 tests/check_action_expressions.py
 
       - name: Run verdict-decision fixture tests
@@ -442,8 +439,7 @@ jobs:
 
   composite-action-self-check:
     # Verifies the published action (action.yml + examples/) — see this file's header comment
-    # and DESIGN.md's "Published action" section for why full integration testing has to wait
-    # until this repo is public. Separate job so a regression here doesn't get muddled with
+    # and DESIGN.md's "Published action" section. Separate job so a regression here doesn't get muddled with
     # lint-and-test's or setup-smoke's summary line.
     runs-on: ubuntu-latest
     permissions:
@@ -482,13 +478,13 @@ jobs:
       - name: Live self-test — skip notice
         if: github.event_name != 'pull_request' || env.HAS_CLAUDE_TOKEN != 'true'
         run: |
-          echo "::notice::Skipping the live self-test — $( [ "$GITHUB_EVENT_NAME" != 'pull_request' ] && echo 'not a pull_request event' || echo 'CLAUDE_CODE_OAUTH_TOKEN is not set on this repo' ). This is expected today; see this file's header comment and DESIGN.md's 'Published action' section for what CI verifies without it."
+          echo "::notice::Skipping the live self-test — $( [ "$GITHUB_EVENT_NAME" != 'pull_request' ] && echo 'not a pull_request event' || echo 'CLAUDE_CODE_OAUTH_TOKEN is not set on this repo' ). The static checks above still ran; see DESIGN.md's 'Published action' section."
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
 
-      # Fail-soft by design: this step only runs when both conditions hold (a real PR, a real
-      # token). Nothing here should ever cause this job to fail for a fork PR or a repo that
-      # hasn't wired the secret — that's the skip step above's job, and it's not a failure.
+      # This step only runs when both conditions hold (a real PR, a real token). A fork PR or a
+      # repo without the secret gets the skip step above, which is not a failure. When this step
+      # does run, a red or unverified result fails the job.
       - name: Live self-test — run review-pantheon gate against this PR
         if: github.event_name == 'pull_request' && env.HAS_CLAUDE_TOKEN == 'true'
         uses: ./

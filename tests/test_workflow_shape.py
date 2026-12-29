@@ -18,6 +18,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from pantheon import providers
+
 ROOT = Path(__file__).resolve().parent.parent
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -166,6 +168,20 @@ def test_action_tool_policy_is_asserted_for_both_tiers() -> None:
         "DENIED_TOOLS must be passed through to claude_args — computing it and not passing it "
         "is the exact silent-reopen this test exists to catch"
     )
+    # Settings the runner's user or the repo has would add to the allow list, so readonly loads none.
+    isolation = action.split('if [ -n "$DENIED_TOOLS" ]; then\n')[1].split("\n        fi\n")[0]
+    flags = providers._READONLY_ISOLATION_FLAGS
+    assert f'--tools \\"{flags[flags.index("--tools") + 1]}\\"' in isolation
+    assert "--setting-sources local\n" in isolation
+    assert "--strict-mcp-config" in isolation
+    # Off a pull request nothing upstream swaps that file for the base's.
+    assert (
+        '"$GITHUB_EVENT_NAME" != "pull_request" ] && [ -e "$GITHUB_WORKSPACE/.claude/settings.local.json" ]'
+        in isolation
+    )
+    # The hook that refuses every command but the wrapper, from the one place that builds it.
+    assert 'execution.py" hook-settings "$ALLOWED_TOOLS" > "$HOOK_SETTINGS_FILE"' in isolation
+    assert '--settings \\"$HOOK_SETTINGS_FILE\\"' in isolation
 
 
 def test_every_reviewer_step_turns_off_prompt_attachments() -> None:

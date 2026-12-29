@@ -59,7 +59,7 @@ contract; don't draft a contract around an approach that hasn't been chosen yet.
   check on your own contract doc if you want it enforced, not just followed by convention.
 - **Duplicated inventories that fork.** One canonical home per enumerable list, everything else
   points at it. `DESIGN.md`'s "Layout" section explicitly declines to re-list the test suite
-  (`CONTRIBUTING.md`'s table is canonical) — two lists of the same thing is how they drift.
+  (`tests/README.md`'s tables are canonical) — two lists of the same thing is how they drift.
 - **Restatements of things another doc owns.** If `CONTRIBUTING.md` owns the dev-setup ritual,
   the contract doc points at it rather than repeating it stale.
 
