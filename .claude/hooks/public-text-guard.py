@@ -656,6 +656,7 @@ class Post:
         self.texts, self.unread, self.diffs = [], [], []
         self.files = []         # (name, new text) of files that the same command writes and commits
         self.opens = False      # makes a private repository public
+        self.settings = {}      # what an API request sets
         self.unseen = False     # would send a commit whose files can't be read before the command runs
         self.notes = []         # what wasn't checked, when that is only worth a warning
         self.nested = False     # found inside a script: text it builds as it runs is only a warning
@@ -922,7 +923,7 @@ def git_command(cmd, args, state):
         state.run["changed"] = True
         state.run["unseen"] |= sub == "reset" and bool(cwd) and brings_local(args, cwd)
     elif sub in ("cherry-pick", "revert", "am") or sub == "merge" and not from_remote(args, cwd) \
-            or sub in ("rebase", "pull") and cwd and brings_local(args, cwd) \
+            or sub in ("rebase", "pull") and cwd and brings_local(args, cwd, "origin" if sub == "pull" else "HEAD") \
             or sub == "branch" and {"-f", "--force"} & {a.text for a in args}:
         state.run["unseen"] = True
     if sub in ("branch", "tag") and cwd:
@@ -940,19 +941,27 @@ def resolves(cwd, ref):
     return bool(git(cwd, "rev-parse", "--verify", "-q", ref + "^{commit}"))
 
 
+def open_remotes(cwd):
+    """Remotes that anyone can read. What comes from a private one isn't out yet."""
+    return {r for r, url in remotes(cwd).items() if slug_of(url) and visibility(slug_of(url)) == "public"} if cwd else set()
+
+
 def from_remote(args, cwd):
-    """`git merge origin/main`: what it brings in is on GitHub already."""
+    """`git merge origin/main`: what it brings in is public already."""
     refs = options(args, {"-m", "-F", "-s", "-X", "--strategy", "--strategy-option", "--into-name"})[1]
-    known = tuple(f"{r}/" for r in remotes(cwd)) if cwd else ()
-    return bool(refs) and bool(known) and all(r.text.startswith(known) or r.text == "FETCH_HEAD" for r in refs)
+    opened = open_remotes(cwd)
+    known = tuple(f"{r}/" for r in opened)
+    return bool(refs) and bool(known) and all(
+        r.text.startswith(known) or r.text == "FETCH_HEAD" and len(opened) == len(remotes(cwd)) for r in refs)
 
 
-def brings_local(args, cwd):
-    """`git rebase work`: commits of a branch that may never have been on GitHub. Not `origin/main`, HEAD or a file."""
+def brings_local(args, cwd, usual="HEAD"):
+    """`git rebase work`: commits of a branch that may never have been public. Not `origin/main`, HEAD or a file."""
     refs = [r.text for r in options(args, {"-X", "-s", "--onto", "-x", "--exec"})[1]]
-    known = tuple(f"{r}/" for r in remotes(cwd))
-    return "." in refs[:1] or any(not r.startswith(("HEAD", "@", *known)) and r not in remotes(cwd) and resolves(cwd, r)
-                                  for r in refs[:1])
+    ref, every, opened = (refs or [usual])[0], remotes(cwd), open_remotes(cwd)
+    if ref in every or ref == ".":
+        return ref not in opened
+    return not ref.startswith(("HEAD", "@", *(f"{r}/" for r in opened))) and resolves(cwd, ref)
 
 
 def coming_files(cwd, paths, state):
@@ -1082,6 +1091,9 @@ def git_push(args, cwd, state, moved=False):
         if state.kinds[name] in kinds:
             post.add("the branch or tag name", name)
             heads.append(start)
+    for p in state.found:                                           # a commit made in this command goes where this goes
+        if p.cwd == cwd and not p.leaves and (post.slug in (None, "?") or visibility(post.slug) != "private"):
+            p.slug, p.leaves = post.slug, True
     if not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
@@ -1147,6 +1159,8 @@ def gh_command(cmd, args, local, state):
             slug = "?" if w.unknown else slug_of(w.text) or slug
         elif (flag in GH_FILE or group == "gist" and flag in ("-a", "--add")) and w:
             texts.append(("the text", file_or_stdin(w, cmd, state)))
+        elif group == "pr" and flag in ("-T", "--template") and w:
+            texts.append(("the template", template(w, state)))
         elif w:
             needed = flag in GH_TEXT
             texts.append(("the title" if flag in ("-t", "--title", "--subject") else "the text" if needed else flag, w))
@@ -1229,6 +1243,13 @@ def new_repo(given, rest, state):
     state.found.append(post)
 
 
+def template(w, state):
+    """`gh pr create --template` takes a path, or the name of a file in one of GitHub's folders for templates."""
+    top = (git(state.cwd, "rev-parse", "--show-toplevel") or "").strip() if state.cwd else ""
+    folders = [""] + [os.path.join(top, d, "PULL_REQUEST_TEMPLATE") for d in (".github", "", "docs")] * bool(top)
+    return next((t for t in (file_text(w, state, cwd=f or state.cwd) for f in folders) if t is not None), None)
+
+
 def pr_commits(post, flags, state):
     """`gh pr create` can push the branch itself, and --fill takes the title and text from its commits."""
     given = {f: w.text for f, w in flags if w}
@@ -1271,14 +1292,32 @@ def json_strings(value, key=""):
 def add_payload(post, text):
     """Request body: read JSON properly, so an escaped newline doesn't glue two words together."""
     try:
-        for key, value in json_strings(json.loads(text)):
+        given = json.loads(text)
+        for key, value in json_strings(given):
             post.add(f"'{key}'" if key else "the request", value)
+        post.settings.update(given if isinstance(given, dict) else {})
     except (TypeError, ValueError):
         post.add("the request", text)
 
 
+def seen_by(settings):
+    """Who a repository's settings let in: 'public', 'private', or '' when they don't say."""
+    who, closed = str(settings.get("visibility") or "").lower(), str(settings.get("private", "")).lower()
+    return "public" if who == "public" or closed == "false" else "private" if who or closed else ""
+
+
+def repo_settings(post, path):
+    """A request that changes a repository itself, or makes a new one. False: a new one that stays private."""
+    path = re.sub(r"^https?://api\.github\.com", "", path).strip("/")
+    if re.fullmatch(r"repos/[^/?]+/[^/?]+", path):
+        post.opens = seen_by(post.settings) == "public"
+    return post.slug != NEW_REPO or seen_by(post.settings) != "private"
+
+
 def api_slug(endpoint, env_repo, state):
     path = re.sub(r"^https?://api\.github\.com", "", endpoint).lstrip("/")
+    if re.fullmatch(r"(?:user|orgs/[^/?]+)/repos/?", path):
+        return NEW_REPO
     m = re.match(r"repos/([^/?]+)/([^/?]+)", path)
     if m and "{" not in m.group(0) and ":" not in m.group(0):
         return f"{m.group(1)}/{m.group(2)}"
@@ -1331,6 +1370,7 @@ def gh_api(cmd, args, env_repo, state):
             add_payload(post, text) if text is not None else post.add("the request", None)
         elif flag in fields and w:
             key, _, value = w.text.partition("=")
+            post.settings[key] = value
             needed = bool(TEXT_KEYS.search(key))
             if flag in ("-F", "--field") and value.startswith("@"):
                 source = Word()
@@ -1345,7 +1385,8 @@ def gh_api(cmd, args, env_repo, state):
         if not any("mutation" in t for _, t in post.texts):
             return
         post.slug = node_slug(" ".join(t for _, t in post.texts)) or post.slug
-    state.found.append(post)
+    if repo_settings(post, endpoint.text):
+        state.found.append(post)
 
 
 def curl_command(cmd, args, state):
@@ -1373,7 +1414,8 @@ def curl_command(cmd, args, state):
                     post.unread.append("the request")
         elif flag in other:
             post.unread.append(f"the request ({flag})")
-    state.found.append(post)
+    if repo_settings(post, url):
+        state.found.append(post)
 
 
 # connector tools ---------------------------------------------------------------------------------
@@ -1402,6 +1444,11 @@ def tool_posts(tool, given, cwd):
     for key, value in json_strings(given):
         if key not in ("owner", "repo", "repository", "repo_full_name", "sha", "cwd", "repo_path", "directory"):
             post.add(f"'{key}'", value)
+    if "repositor" in action.lower() and re.search("github", tool, re.I):
+        if not isinstance(repo, str) and "create" in action.lower():
+            post.slug = NEW_REPO
+        post.settings = given
+        return [post] if repo_settings(post, "" if post.slug == NEW_REPO else f"repos/{slug}") else []
     return [post]
 
 
