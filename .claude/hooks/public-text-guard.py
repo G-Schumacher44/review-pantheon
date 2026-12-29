@@ -353,7 +353,10 @@ CHANGES_NOTHING = {
     "egrep", "rg", "wc", "date", "pwd", "export", "set", "unset", "shopt", "sleep", "which", "type", "sort", "uniq", "diff", "cmp",
     "jq", "cut", "tr", "read", "exit", "return", "break", "continue", "wait", "trap", "mkdir", "touch", "rm", "rmdir", "chmod",
     "seq", "basename", "dirname", "realpath", "readlink", "stat", "file", "shasum", "sha256sum", "md5", "gh", "curl", "git",
-    "eval", "fi", "done", "}", "esac", "awk", "tee", "cp", "mv", *SHELLS}
+    "eval", "fi", "done", "}", "case", "esac", "for", "select", "awk", "tee", "cp", "mv", *SHELLS}
+# Except these forms of them, which leave a new file behind.
+WRITES_FILES = re.compile(r"curl .*?(?<!\S)(?:-[a-zA-Z]*[oO](?! ?/dev/null)|--output (?!/dev/null)|--remote-name)|sort .*-o"
+                          r"|gh (?:(?:release|run) download|pr checkout|repo clone)|git (?:clone|submodule|worktree|archive)\b")
 # Test and lint runs. They can write files too, but stopping every `test && commit && push` would cost more than it finds.
 CHECKS_ONLY = re.compile(r"(?:(?:uv|poetry|pipenv) run |npx |python[\d.]* -m )?(?:pytest|mypy|pyright|tsc|shellcheck|unittest|py_compile|eslint"
                          r"|ruff (?:check|format --check)|(?:npm|pnpm|yarn|go|cargo|make|swift|bun|deno) (?:run )?(?:test|lint|vet|check))\b"
@@ -382,6 +385,9 @@ class Reader:
                     self.i += 1
             elif c == ")" and self.nested and self.depth == 0:
                 break
+            elif c == ")" and self.depth == 0:                      # `a)` in a case statement: a pattern, no command
+                self.i += 1
+                cmd, piped = Command(0), None
             elif c in OPERATORS:
                 two = self.peek(2)
                 if two == "&>":
@@ -582,9 +588,17 @@ def output_of(cmds, state):
         return printf(said) if name == "printf" else " ".join(said).replace("\\n", "\n")
     if [w.text for w in cmd.words] == ["git", "rev-parse", "--show-toplevel"]:
         return (git(state.cwd, "rev-parse", "--show-toplevel") or "").strip() or None if state.cwd else None
-    if name in SAFE_OUTPUT or [w.text for w in cmd.words[:2]] in (["git", "rev-parse"], ["git", "describe"]):
-        return "0"
-    return None
+    if name == "git" and args and args[0].text in ("rev-parse", "describe") or said_by(cmd) == "git branch --show-current":
+        names = said_by(cmd) == "git branch --show-current" or args[0].text == "describe" or "--abbrev-ref" in said_by(cmd)
+        if names and state.branch and args[0].text != "describe":
+            return state.branch
+        got = git(state.cwd, *[a.text for a in args]) if state.cwd and not any(a.unknown for a in args) else None
+        return got.strip() if got is not None else None if names else "0"           # otherwise it is a commit's number
+    return "0" if name in SAFE_OUTPUT else None
+
+
+def said_by(cmd):
+    return " ".join(w.text for w in cmd.words)
 
 
 def printf(args):
@@ -608,14 +622,15 @@ def read_paths(words, state):
     return None if None in parts else "\n".join(parts)
 
 
-def file_text(w, state):
+def file_text(w, state, script=False):
+    """The text of a file as it will be. After a program ran in the same command, the file on disk may be an old one."""
     if w.unknown:
         return None
     path = os.path.normpath(os.path.join(state.cwd or "/", os.path.expanduser(w.text)))
     if path in state.files:
         got = state.files[path]
         return None if got is UNKNOWN else got
-    return read_file(path)
+    return None if state.run["changed"] and not script else read_file(path)
 
 
 def stdin_of(cmd, state):
@@ -739,7 +754,10 @@ def record_files(cmd, words, state):
         old = file_text(w, state) if append else ""
         known = text is not None and not w.unknown and old is not None
         keep(path_of(w), old + text + "\n" if known else UNKNOWN)
-    if name in ("cp", "mv") and len(words) >= 3 and not words[-1].unknown:
+    if name in ("cp", "mv") and (len([w for w in words if not w.text.startswith("-")]) != 3 or any(
+            os.path.isdir(path_of(w)) for w in words[1:-1])):
+        state.run["changed"] = True                                 # several files, or a folder
+    elif name in ("cp", "mv") and len(words) >= 3 and not words[-1].unknown:
         got = file_text(words[-2], state)
         target = path_of(words[-1])
         if os.path.isdir(target):
@@ -750,7 +768,8 @@ def record_files(cmd, words, state):
         for m in re.finditer(r"[\w./~-]+\.(?:md|txt|json|ya?ml)\b", said):   # it may rewrite a file it names
             state.files[os.path.normpath(os.path.join(state.cwd or "/", os.path.expanduser(m.group(0))))] = UNKNOWN
     reads = name in CHANGES_NOTHING or (name == "sed" and not any(w.text.startswith("-i") for w in words))
-    if words and (words[0].unknown or not reads and not CHECKS_ONLY.match(" ".join([name] + [w.text for w in words[1:]]))):
+    said = " ".join([name] + [w.text for w in words[1:]])
+    if words and (words[0].unknown or not reads and not CHECKS_ONLY.match(said) or WRITES_FILES.match(said)):
         state.run["changed"] = True
 
 
@@ -781,7 +800,12 @@ def nested(text, state, arguments=()):
     inner = State(state.cwd, state.vars, state.level + 1)
     inner.files, inner.run, inner.staged = state.files, state.run, state.staged
     inner.vars.update({str(n + 1): UNKNOWN if a.unknown else a.text for n, a in enumerate(arguments)})
-    Reader(text, inner).read()
+    try:
+        Reader(text, inner).read()
+    except Exception as e:  # noqa: BLE001 - say so: the command itself doesn't show that a script in it publishes
+        post = Post("run a script that writes to GitHub", default_slug(state.cwd), state.cwd)
+        post.notes.append(f"the script can't be read ({type(e).__name__}: {e}), so it was not checked")
+        inner.found.append(post)
     for post in inner.found:
         post.nested = True
     state.found += inner.found
@@ -796,11 +820,11 @@ def script_command(cmd, name, words, state):
         if inline is not None and inline + 1 < len(args):
             code, args = args[inline + 1].text, args[inline + 2:]
         elif files and args[files[0]].text != "-":
-            code, args = file_text(args[files[0]], state), args[files[0] + 1:]
+            code, args = file_text(args[files[0]], state, True), args[files[0] + 1:]
         else:
             code = stdin_of(cmd, state) if cmd.stdin is None else cmd.stdin
     elif "/" in words[0].text and not words[0].unknown:
-        code = file_text(words[0], state)
+        code = file_text(words[0], state, True)
         first = (code or "").split("\n", 1)[0]
         if not first.startswith("#!"):
             return
@@ -1021,10 +1045,11 @@ def git_push(args, cwd, state):
             post.add("the branch or tag name", (dst or src).replace("refs/heads/", "").replace("refs/tags/", ""))
     if names & {"--all", "--branches", "--mirror"}:
         heads.append("--branches")
-    if names & {"--tags", "--mirror", "--follow-tags"}:
-        if "--follow-tags" in names and not heads:
-            heads.append(state.head)                                # those tags go along with the branch
+    if names & {"--tags", "--mirror"}:
         heads.append("--tags")
+    elif "--follow-tags" in names and cwd:                          # only annotated tags on the commits being pushed
+        post.diffs += [["for-each-ref", f"--merged={h}", "--format=%(if:equals=tag)%(objecttype)%(then)%00tag %(refname:short)"
+                        "%0a%(refname:short) %(contents)%00%(end)", "refs/tags"] for h in heads or [state.head] if h[:2] != "--"]
     kinds = [f"refs/{k}" for h, k in (("--branches", "heads"), ("--tags", "tags")) if h in heads]
     for name in (git(cwd, "for-each-ref", "--format=%(refname:lstrip=2)", *kinds) or "").split() if cwd and kinds else ():
         if not resolves(cwd, f"refs/remotes/{remote}/{name}"):      # one that is there already is public already
@@ -1032,7 +1057,8 @@ def git_push(args, cwd, state):
     if not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
-        post.unpushed(heads or [state.head], [f"--remotes={remote}"] if remote in rem else already_out(rem, post.slug), state)
+        post.unpushed(heads or [state.head], ([f"--remotes={remote}"] if remote in rem else [])
+                      + already_out({k: v for k, v in rem.items() if k != remote}, post.slug), state)
         for h in heads:                                             # an annotated tag has a message of its own
             if h != "--branches":
                 post.diffs.append(["for-each-ref", "--format=%00tag %(refname:short)%0a%(contents)%00",
@@ -1149,7 +1175,7 @@ def asset(w, state):
                 got = state.files.get(f)
                 out.append((name, got if isinstance(got, str) else None))
         elif not is_binary(f):
-            out.append((name, read_file(f)))
+            out.append((name, None if state.run["changed"] else read_file(f)))
     return out
 
 
