@@ -644,6 +644,10 @@ history, not here — a contract describes what's true now, not how it got that 
     content, the opposite of this action's zero-footprint promise) in favor of relying entirely
     on the upstream action's own native protection.
 
+    This repository's own base branch carries one such hook, `.claude/hooks/public-text-guard.py`.
+    So during its own reviews that hook runs on the reviewer's tool calls. It only reads: it calls
+    `git` and `gh` to see what a command would publish, and stops text with private details.
+
     Fixtures (`tests/test-action-refs.sh`): `--bare` asserted ABSENT; no step named "Scrub Claude
     auto-discovery surface" exists — and, checked more broadly than just that one step name, the
     file contains no LIVE (non-comment) recursive `rm` targeting `.mcp.json`/`.claude`/`CLAUDE.md`

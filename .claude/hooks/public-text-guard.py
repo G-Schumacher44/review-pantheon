@@ -46,8 +46,8 @@ CACHE = os.environ.get("PUBLIC_TEXT_CACHE") or os.path.join(
 NEW_REPO = "the new repository"
 TTL = {"public": 86400, "private": 600, "names": 86400}
 # Past these sizes the text counts as not read, which stops the call: half a check would look like a clean one.
-MAX_FILE = int(os.environ.get("PUBLIC_TEXT_MAX_FILE", 2_000_000))
-MAX_DIFF = int(os.environ.get("PUBLIC_TEXT_MAX_DIFF", 50_000_000))
+MAX_FILE, MAX_DIFF = (int(v) if v.isdigit() else usual for v, usual in (
+    (os.environ.get("PUBLIC_TEXT_MAX_FILE", ""), 2_000_000), (os.environ.get("PUBLIC_TEXT_MAX_DIFF", ""), 50_000_000)))
 
 # ── what counts as private ──────────────────────────────────────────────────────────────────────
 
@@ -340,6 +340,7 @@ class State:
         self.level, self.stack, self.staged, self.found = level, [], [], []
         self.branch = None      # a branch made in this command
         self.refs = {}          # branches and tags made in this command, and what each one starts from
+        self.kinds = {}         # and whether each is a branch or a tag
         self.head = "HEAD"      # what this command has checked out by now
         # Shared with scripts it runs. changed: a command that may have changed files in ways that can't be read.
         # unseen: a commit was made after that, so a push in the same command would send something unchecked.
@@ -626,11 +627,11 @@ def read_paths(words, state):
     return None if None in parts else "\n".join(parts)
 
 
-def file_text(w, state, script=False):
+def file_text(w, state, script=False, cwd=""):
     """The text of a file as it will be. After a program ran in the same command, the file on disk may be an old one."""
     if w.unknown:
         return None
-    path = os.path.normpath(os.path.join(state.cwd or "/", os.path.expanduser(w.text)))
+    path = os.path.normpath(os.path.join((state.cwd if cwd == "" else cwd) or "/", os.path.expanduser(w.text)))
     if path in state.files:
         got = state.files[path]
         return None if got is UNKNOWN else got
@@ -887,8 +888,8 @@ def options(args, takes):
     return flags, rest
 
 
-def file_or_stdin(w, cmd, state):
-    return stdin_of(cmd, state) if w.text in ("-", "/dev/stdin") else file_text(w, state)
+def file_or_stdin(w, cmd, state, cwd=""):
+    return stdin_of(cmd, state) if w.text in ("-", "/dev/stdin") else file_text(w, state, cwd=cwd)
 
 
 # git ---------------------------------------------------------------------------------------------
@@ -928,6 +929,7 @@ def git_command(cmd, args, state):
         flags, rest = options(args, {"-m", "-F", "-u", "--message", "--file", "--local-user", "--set-upstream-to"})
         if rest and not {f for f, _ in flags} & {"-d", "-D", "--delete", "-l", "--list"}:
             state.refs[rest[0].text] = rest[1].text if len(rest) > 1 else state.head
+            state.kinds[rest[0].text] = "refs/tags" if sub == "tag" else "refs/heads"
     if sub in ("commit", "tag", "merge", "notes"):
         git_message(cmd, sub, args, cwd, state)
     elif sub == "push":
@@ -986,7 +988,7 @@ def git_message(cmd, sub, args, cwd, state):
         if flag in ("-m", "--message", "--trailer") and w:
             post.add_word("the message", w)
         elif flag in ("-F", "--file") and w:
-            post.add("the message", file_or_stdin(w, cmd, state))
+            post.add("the message", file_or_stdin(w, cmd, state, cwd))      # with `git -C dir`, a path starts from there
         elif flag in ("-C", "-c", "--reuse-message", "--reedit-message") and w and cwd and sub == "commit":
             post.add("the message taken from another commit", None if w.unknown else git(cwd, "log", "-1", "--format=%B", w.text))
     if sub == "commit" and cwd:
@@ -1034,9 +1036,13 @@ def git_push(args, cwd, state, moved=False):
         remote = next((v.strip() for v in (git(cwd, "config", k) for k in (
             f"branch.{branch}.pushRemote", "remote.pushDefault", f"branch.{branch}.remote")) if v), "origin") \
             if cwd else ""
-    url = (git(cwd, "remote", "get-url", "--push", remote) or "").strip() if remote in rem else remote
-    if url and "github.com" not in url and (os.path.isdir(url) or url.startswith(("/", ".", "file:"))):
-        return                                                      # a folder on this computer
+    urls = (git(cwd, "remote", "get-url", "--push", "--all", remote) or "").split() if remote in rem else [remote]
+    here = [u for u in urls if u and "github.com" not in u and (os.path.isdir(u) or u.startswith(("/", ".", "file:")))]
+    urls = [u for u in urls if u not in here]                       # leave out folders on this computer
+    if here and not urls:
+        return
+    # A remote can have several addresses, and each one gets the push: go by one that isn't private.
+    url = next((u for u in urls if not slug_of(u) or visibility(slug_of(u)) != "private"), urls[0]) if len(urls) > 1 else "".join(urls)
     post = Post("push", "?" if moved else slug_of(url), cwd)        # "?": it can go anywhere, so it is treated as public
     refs, heads = [r.text.lstrip("+") for r in rest[1:]], []
     if not refs and cwd:                                            # what git's settings push when no branch is named
@@ -1072,6 +1078,10 @@ def git_push(args, cwd, state, moved=False):
     for name in (git(cwd, "for-each-ref", "--format=%(refname:lstrip=2)", *kinds) or "").split() if cwd and kinds else ():
         if not resolves(cwd, f"refs/remotes/{remote}/{name}"):      # one that is there already is public already
             post.add("the branch or tag name", name)
+    for name, start in state.refs.items():                          # made in this same command
+        if state.kinds[name] in kinds:
+            post.add("the branch or tag name", name)
+            heads.append(start)
     if not cwd:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     else:
