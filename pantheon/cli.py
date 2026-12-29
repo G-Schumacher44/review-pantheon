@@ -861,7 +861,7 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
         lines.append("`git show <ref>:path`, and `git log` to inspect the change — those two ref names are")
         lines.append("fetched specifically for this review; don't treat them as ordinary branch names.")
     else:
-        # Issue #26 P2 (Codex, PR #25 thread PRRT_kwDOTokUCs6V1lny): under readonly this process's
+        # Issue #26 P2 (review of PR #25): under readonly this process's
         # OWN cwd is `neutral_cwd` — a scratch directory with no repo content in it at all (see
         # pantheon.providers' module docstring for why: a provider CLI's own startup-time config/
         # MCP/hooks auto-discovery scans its cwd, so the repo checkout is never handed to it
@@ -878,8 +878,8 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
         )
         lines.append(
             "Reach the repo two ways: Read/Grep/Glob against the absolute repo root path given "
-            "above, and the read-only git wrapper named above (never raw `git`, which this "
-            "process's Bash allowlist does not permit)"
+            "above (they open nothing outside it), and the read-only git wrapper named above (never "
+            "raw `git`, which this process's Bash allowlist does not permit)"
         )
         lines.append(
             f"with `{ctx.diff_range}` as the diff range to inspect the change — those two ref names "
@@ -1342,11 +1342,17 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     provider = explicit_provider or base_conf.provider
     if provider not in providers.KNOWN_PROVIDERS:
         _die(f"unknown provider lane '{provider}' (known: {', '.join(providers.KNOWN_PROVIDERS)})")
+    if provider != "claude":
+        _note(
+            f"warning: the '{provider}' lane is not limited to this repo. Its agent may be able to read other "
+            "files on this machine, whatever --execution says. Don't use it on a change from someone you "
+            "don't trust."
+        )
 
     agents_list = explicit_agents_list if explicit_agents_list is not None else base_conf.agents
     agents = _validate_agents(agents_list)
 
-    allowed_tools = execution.allowed_tools_for(execution_tier, _wrapper_invocation(repo_root))
+    allowed_tools = execution.allowed_tools_for(execution_tier, _wrapper_invocation(repo_root), repo_root)
     # Explicit "" for "trusted" (never None -- see providers._claude's own docstring for why the
     # distinction matters: None means "caller gave no deny list, fall back to the readonly one",
     # which would silently reopen the built-in-Bash-bypass gap under trusted if this passed None

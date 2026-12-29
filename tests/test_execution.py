@@ -676,3 +676,23 @@ def test_readonly_keeps_the_reviewers_out_of_the_git_directory() -> None:
 def test_readonly_denies_every_grep_variant() -> None:
     denied = execution.disallowed_tools_for("readonly").split(",")
     assert {"Bash(grep *)", "Bash(rg *)", "Bash(egrep *)", "Bash(fgrep *)"} <= set(denied)
+
+
+def test_readonly_reads_are_scoped_to_the_repo() -> None:
+    # A bare Read, Grep or Glob would allow every path on the machine.
+    assert execution.allowed_tools_for("readonly", "/wrap", "/srv/my repo") == "Read(//srv/my repo/**),Bash(/wrap *)"
+    assert execution.allowed_tools_for("readonly", "/wrap", "/srv/a[1]*") == r"Read(//srv/a\[1\]\*/**),Bash(/wrap *)"
+    assert execution.allowed_tools_for("readonly", "/wrap") == "Bash(/wrap *)"
+
+
+@pytest.mark.parametrize("args", [["show", "/srv/x"], ["show", "../x"], ["/srv/x"], ["diff", "a/../../x"]])
+def test_the_git_wrapper_never_repeats_a_path_outside_the_repo(args: list[str]) -> None:
+    # The agent's shell expands wildcards first, so an error naming the argument would list files.
+    with pytest.raises(execution.WrapperRefused) as refused:
+        execution.build_readonly_argv(args)
+    assert args[-1] not in str(refused.value)
+
+
+@pytest.mark.parametrize("args", [["show", "HEAD:src/app.py"], ["log", "origin/main..HEAD"], ["show", "a..b/c"]])
+def test_the_git_wrapper_still_takes_ranges_and_repo_paths(args: list[str]) -> None:
+    assert execution.build_readonly_argv(args)[-1] == args[-1]

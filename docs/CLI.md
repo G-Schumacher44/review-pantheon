@@ -142,19 +142,20 @@ protections above applied to them.
 `readonly` now emits an explicit deny rule for each — deny beats allow in Claude Code's own
 precedence — so a bare `git status` or `cat` is refused rather than auto-approved. If you see a
 command refused under `readonly` that you expected to work, this is why, and it is intended;
-`trusted` restores full Bash. Note the scope: this closes the Bash path only. `Read`/`Grep`/`Glob`
-remain allowed on every path but `.git` folders — the neutral working directory is not a read
-boundary, and the prompt deliberately hands the agent the checkout's absolute path to reach the
-repo with. What the neutral cwd buys is config isolation, not read confinement. See
+`trusted` restores full Bash.
+
+**What a review can read.** Under `readonly`, `Read`, `Grep` and `Glob` work inside the repo under review
+only, and never in a `.git` folder. The review also ignores your own Claude Code permission rules, extra
+folders, hooks and MCP servers. If you sign in through a setting such as `apiKeyHelper`, or point Claude
+Code at a cloud provider in `settings.json`, set the matching environment variable instead. See
 [SECURITY.md's "Execution tiers"](../SECURITY.md#execution-tiers) for the full scope note and
 remaining limits.
 
 **Provider-lane caveat.** This tiering is Claude-specific. `pantheon.providers`' codex/gemini/
-cursor lanes invoke their own CLIs directly and never consume the wrapper — Codex, Gemini, and
-Cursor have no equivalent tool-scoping mechanism in their own CLIs
-as of v1. Running one of those lanes against a hostile fork PR gets the same fail-closed verdict
-handling every lane gets (schema validation, the blocker invariant, `UNVERIFIED` on anything
-malformed) but **no tool-call boundary at all**. Disclosed, not silently assumed closed — see
+cursor lanes invoke their own CLIs directly and never consume the wrapper, and `pantheon` sets **no
+limits on what their agents read or run**. It prints a warning before it runs one. They get the same
+fail-closed verdict handling as every lane (schema validation, the blocker invariant, `UNVERIFIED` on
+anything malformed), but don't use one on a change from someone you don't trust. See
 DESIGN.md's "Security posture" section, "Tiered tool execution."
 
 **When to flip `trusted`.** `execution=trusted` (or `--execution trusted`) restores full Bash.

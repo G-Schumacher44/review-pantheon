@@ -188,6 +188,32 @@ def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Pat
     assert context.changed_files == ["a.py"]
 
 
+@pytest.mark.parametrize(
+    ("provider", "warned"), [("claude", False), ("codex", True), ("gemini", True), ("cursor", True)]
+)
+def test_a_lane_with_no_read_limit_warns_before_it_runs(
+    provider: str, warned: bool, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "a.py").write_text("one\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(tmp_path, "checkout", "-q", "-b", "change")
+    (tmp_path / "a.py").write_text("two\n")
+    _git(tmp_path, "commit", "-qam", "change")
+
+    def launch(*args, **kwargs):
+        raise _Launched
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_require_bin", lambda name: None)
+    monkeypatch.setattr(cli, "_run_agent", launch)
+    with pytest.raises(_Launched):
+        cli.run_gate(cli.build_parser().parse_args(["gate", "--branch", "main", "--provider", provider]))
+    assert ("not limited to this repo" in capsys.readouterr().err) is warned
+
+
 # --- the posted comment ----------------------------------------------------------------------
 
 

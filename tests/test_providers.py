@@ -1257,7 +1257,7 @@ def test_action_yml_derives_verdict_schema_at_runtime_from_providers() -> None:
     Before this, `action.yml` assigned `JSON_SCHEMA='{"type":"object",...}'` -- a second, hand-typed
     copy of `VERDICT_JSON_SCHEMA` (this module), policed only by a byte-identity text comparison
     (a live self-hosted-gate finding, artemis @ PR #28; re-scoped after #36/#48 deleted the third,
-    vendored copy in `action/review.yml`, down to this one pair -- see the "🤖 Koa" comment on
+    vendored copy in `action/review.yml`, down to this one pair -- see the discussion on
     issue #32). A comparison test can only ever catch drift that ALREADY happened; it can't stop
     a second copy from existing to drift in the first place.
 
