@@ -127,8 +127,8 @@ RULES_SRC="$SCRIPT_DIR/REVIEW_RULES.example.md"
 # action.yml itself pins anthropics/claude-code-action (a tag's owner can move it, a commit SHA
 # cannot). To re-pin: resolve the new release tag's commit the same way, update BOTH constants
 # (RELEASING.md's post-release checklist carries this step), and run tests/test-install.sh.
-WAY_A_PIN_SHA="fb5577b8be058eb44f040a9e3af5d7f3fd023018"
-WAY_A_PIN_RELEASE="v0.5.2"
+WAY_A_PIN_SHA="ad91292df3d9604056013d33925bfc434bcd6710"
+WAY_A_PIN_RELEASE="v0.5.3"
 
 SKIPPED=()
 
