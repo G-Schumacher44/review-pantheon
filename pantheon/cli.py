@@ -438,9 +438,23 @@ def _git(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess
 
 
 def _changed_files(diff_range: str, repo_root: str) -> list[str]:
-    """Every path a range touches, with both sides of a move (--no-renames)."""
-    changed = _git(["diff", "--no-renames", "--name-only", diff_range], cwd=repo_root).stdout
-    return [f for f in changed.splitlines() if f]
+    """Every path a range touches, with both sides of a move (--no-renames) and submodules that
+    .gitmodules says to ignore. Stops if git can't tell: an empty list means that nothing changed."""
+    result = _git(["diff", "--no-renames", "--ignore-submodules=none", "--name-only", diff_range], cwd=repo_root)
+    if result.returncode != 0:
+        _die(
+            f"git can't work out what changed ({result.stderr.strip()}). If this is a shallow clone, run "
+            "`git fetch --unshallow` first — UNVERIFIED, posting nothing"
+        )
+    return [f for f in result.stdout.split("\n") if f]
+
+
+def _is_docs_only(changed_files: list[str], diff_range: str, repo_root: str) -> bool:
+    """Whether every path is docs. A submodule never is, wherever it sits."""
+    if not changed_files or not all(f.endswith(".md") or f.startswith("docs/") for f in changed_files):
+        return False
+    result = _git(["diff", "--raw", "--no-renames", "--ignore-submodules=none", diff_range], cwd=repo_root)
+    return result.returncode == 0 and not re.search(r"^:([0-7]+ )?160000 ", result.stdout, re.MULTILINE)
 
 
 def _require_bin(name: str) -> None:
@@ -882,9 +896,9 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
 
     lines.append("")
     if ctx.execution_tier == "trusted":
-        lines.append(f"You are running inside the target repo's working tree. Use `git diff {ctx.diff_range}`,")
-        lines.append("`git show <ref>:path`, and `git log` to inspect the change — those two ref names are")
-        lines.append("fetched specifically for this review; don't treat them as ordinary branch names.")
+        lines.append("You are running inside the target repo's working tree. Use")
+        lines.append(f"`git diff --ignore-submodules=none {ctx.diff_range}`, `git show <ref>:path`, and")
+        lines.append("`git log` to inspect the change.")
     else:
         # Issue #26 P2 (review of PR #25): under readonly this process's
         # OWN cwd is `neutral_cwd` — a scratch directory with no repo content in it at all (see
@@ -906,10 +920,7 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
             "above (they open nothing outside it), and the read-only git wrapper named above (never "
             "raw `git`, which this process's Bash allowlist does not permit)"
         )
-        lines.append(
-            f"with `{ctx.diff_range}` as the diff range to inspect the change — those two ref names "
-            "are fetched specifically for this review; don't treat them as ordinary branch names."
-        )
+        lines.append(f"with `{ctx.diff_range}` as the diff range to inspect the change.")
 
     lines.append("")
     lines.append("## Output contract")
@@ -1205,6 +1216,37 @@ def _resolve_branch_context(repo_root: str, base_branch: str) -> tuple[str, str,
     return "", "", branch_name, base_ref, base_sha, head_sha, diff_range
 
 
+def _repo_root() -> str:
+    """The repository pantheon was started in: the nearest folder up from here that has a ``.git``. If git
+    names any other, this stops, since every setting and file the review relies on comes from there."""
+    result = _git(["rev-parse", "--show-toplevel"])
+    if result.returncode != 0:
+        _die("not inside a git repository")
+    root = result.stdout.strip()
+    here = Path.cwd()
+    nearest = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+    if nearest is None or not os.path.isdir(root) or not os.path.samefile(nearest, root):
+        _die(
+            f"git takes {root} for the repository, but the nearest .git is in {nearest or 'no folder above this one'}. "
+            "Run pantheon from the root of the repository — UNVERIFIED, reviewing nothing"
+        )
+    # With a .git it can't use, git can fall back to the folder itself.
+    git_dir = _git(["rev-parse", "--absolute-git-dir"], cwd=root).stdout.strip()
+    if not os.path.isdir(git_dir) or os.path.samefile(git_dir, root):
+        _die(f"git can't use the .git in {root} — UNVERIFIED, reviewing nothing")
+    return root
+
+
+def _state_file(repo_root: str) -> str:
+    """Where this clone records what it has reviewed: in the git folder that all its worktrees share,
+    never among the files under review."""
+    result = _git(["rev-parse", "--git-common-dir"], cwd=repo_root)
+    git_dir = result.stdout.strip()
+    if result.returncode != 0 or not git_dir:
+        _die("could not find this repository's git folder — UNVERIFIED, reviewing nothing")
+    return os.path.join(repo_root, git_dir, state.STATE_FILE_NAME)
+
+
 def _write_snapshot(repo_root: str, commit: str, dest: str) -> None:
     try:
         left_out = snapshot.write_tracked_files(_trusted_executable("git"), _cli_env(), repo_root, commit, dest)
@@ -1262,11 +1304,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     if not branch_mode:
         _require_bin("gh")
 
-    repo_root_result = _git(["rev-parse", "--show-toplevel"])
-    if repo_root_result.returncode != 0:
-        _die("not inside a git repository")
-    repo_root = repo_root_result.stdout.strip()
-    state_file = os.path.join(repo_root, ".review-gate-state.json")
+    repo_root = _repo_root()
+    state_file = _state_file(repo_root)
 
     # Working-tree gate.conf — ONLY model=/base_branch= (see GateConfig's own docstring for why
     # these two, and not provider=/rules_file=/spec_file=/agents=, are still sourced this way).
@@ -1297,7 +1336,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
                 pr_number,
                 "--json",
                 "number,title,body,headRefName,baseRefName,headRefOid,isDraft",
-            ]
+            ],
+            cwd=repo_root,
         )
         if pr_json_result.returncode != 0:
             _die(f"gh pr view {pr_number} failed — UNVERIFIED, posting nothing")
@@ -1335,8 +1375,9 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
             print("DRAFT — not reviewed, nothing posted")
             return 0
 
-        gate_base_ref = "refs/review-gate/base"
-        gate_head_ref = "refs/review-gate/head"
+        # Named after the PR, so a review of another one in the same clone can't move them.
+        gate_base_ref = f"refs/review-gate/{pr_number}/base"
+        gate_head_ref = f"refs/review-gate/{pr_number}/head"
         fetch_result = _git(
             [
                 "fetch",
@@ -1358,7 +1399,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         if not _SHA_RE.match(base_sha):
             _die(f"unsafe base SHA '{base_sha}' — UNVERIFIED, posting nothing")
 
-        diff_range = f"{gate_base_ref}...{gate_head_ref}"
+        # Commit ids, not the refs: another run on this PR may fetch newer ones before this one ends.
+        diff_range = f"{base_sha}...{head_sha}"
         branch_name = head_ref
 
     # Base-pinned gate.conf resolution — execution=/provider=/rules_file=/spec_file=/agents=, all
@@ -1402,7 +1444,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
 
     # Docs-only detection, over the whole PR: every path involved has to be docs.
     changed_files = _changed_files(diff_range, repo_root)
-    docs_only = False if not changed_files else all(f.endswith(".md") or f.startswith("docs/") for f in changed_files)
+    docs_only = _is_docs_only(changed_files, diff_range, repo_root)
 
     # Follow-up mode. Uses load_state_or_raise(), not load_state() — a Codex review finding on
     # this port's own PR: load_state()'s own fail-closed-to-{} default is correct for a
@@ -1413,11 +1455,18 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # Mirrors bash's own posture instead: the retired bash CLI's (removed in #29)
     # SEEN_SHA="$(jq -r ... "$STATE_FILE")" ran under `set -euo pipefail`, aborting the whole
     # script on a malformed read, before any agent ran or any comment posted.
-    # Branch mode neither reads nor writes state, so a malformed .review-gate-state.json — a
+    # Branch mode neither reads nor writes state, so a malformed state file — a
     # PR-lane artifact — must not block an offline pre-PR review, which is the mode's whole point.
     if branch_mode:
         gate_state = {}
     else:
+        old_state_file = os.path.join(repo_root, state.OLD_STATE_FILE_NAME)
+        if os.path.lexists(old_state_file) and not os.path.lexists(state_file):
+            _note(
+                f"pantheon no longer reads {state.OLD_STATE_FILE_NAME} in the working tree. It now keeps its record in "
+                f"{state_file}, so each open PR gets one full review. If an earlier version left the old file here, "
+                "you can delete it."
+            )
         try:
             gate_state = state.load_state_or_raise(state_file)
         except state.StateFileMalformed as e:
@@ -1431,8 +1480,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         if seen_sha == head_sha:
             _note(f"PR #{pr_number} already reviewed at {head_sha} — nothing new to gate.")
             return 0
-        if state.is_ancestor(seen_sha, gate_head_ref, cwd=repo_root):
-            diff_range = f"{seen_sha}..{gate_head_ref}"
+        if state.is_ancestor(seen_sha, head_sha, cwd=repo_root):
+            diff_range = f"{seen_sha}..{head_sha}"
             followup_note = (
                 f"Follow-up review: new commits since your last pass at {seen_sha}. Read your "
                 f"prior PR comment first, then focus on {seen_sha}..{head_sha} rather than "
@@ -1572,7 +1621,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         with open(comment_file, "w", encoding="utf-8") as fh:
             fh.write(comment)
 
-        post_result = _run(["gh", "pr", "comment", pr_number, "--body-file", comment_file])
+        post_result = _run(["gh", "pr", "comment", pr_number, "--body-file", comment_file], cwd=repo_root)
         if post_result.returncode != 0:
             _die("gh pr comment failed — verdict computed but NOT posted, state not updated")
 

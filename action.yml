@@ -758,7 +758,7 @@ runs:
         set -euo pipefail
         docs_only=true
         # --no-renames lists both sides of a move, so docs-only means every path involved is docs.
-        changed="$(git diff --no-renames --name-only "${BASE_SHA}...${HEAD_SHA}")"
+        changed="$(git diff --no-renames --ignore-submodules=none --name-only "${BASE_SHA}...${HEAD_SHA}")"
         if [ -z "$changed" ]; then
           docs_only=false
         else
@@ -769,6 +769,11 @@ runs:
               *) docs_only=false ;;
             esac
           done <<< "$changed"
+          # A submodule is never docs, wherever it sits.
+          raw="$(git diff --raw --no-renames --ignore-submodules=none "${BASE_SHA}...${HEAD_SHA}")"
+          if grep -Eq '^:([0-7]+ )?160000 ' <<< "$raw"; then
+            docs_only=false
+          fi
         fi
         echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 

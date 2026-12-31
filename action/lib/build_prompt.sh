@@ -209,7 +209,7 @@ awk '
   fi
   echo
   if [ "$EXECUTION" = "trusted" ]; then
-    echo "Use \`git diff ${BASE_SHA}...${HEAD_SHA}\`, \`git show <ref>:path\`, and \`git log\` to inspect the change."
+    echo "Use \`git diff --ignore-submodules=none ${BASE_SHA}...${HEAD_SHA}\`, \`git show <ref>:path\`, and \`git log\` to inspect the change."
   else
     echo "Use the read-only git wrapper named above (not raw \`git\`) with \`${BASE_SHA}...${HEAD_SHA}\` as the diff range to inspect the change."
   fi

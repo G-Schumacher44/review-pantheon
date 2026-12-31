@@ -34,7 +34,7 @@
 # (.claude/commands/gate.md, alongside the existing /counsel) that thin-invokes the gate skill.
 # Claude-Code-only: no other tool flag touches skills/.
 #
-# These entries need the `pantheon` CLI, 0.5.2 or newer, which this script does not install.
+# These entries need the `pantheon` CLI, 0.5.3 or newer, which this script does not install.
 #
 # --user (combined with one or more of the above): installs the SAME generated projections at
 # USER level ($HOME) instead of into a target repo, so the personas follow you across every
@@ -183,18 +183,22 @@ install_file() {
 # file changes and isn't on it.
 REPLACEABLE=" \
 25686476:1961 98780062:7349 168165988:8134 211036162:2041 247616898:8566 283518578:8011 339463219:8408 \
-487025281:7920 496749766:7494 540826129:1922 569552923:1955 579679457:7195 689064749:7757 726743282:7094 \
-783966572:2103 854083536:7716 855403705:8078 926098358:7576 936214311:7747 944094760:7902 1038690988:7216 \
-1054098544:7174 1080868531:4274 1176040140:5926 1354358007:7589 1387984096:6482 1431908953:2185 \
-1462020188:1881 1488579580:1798 1748711933:1926 1750659443:7264 1779935112:6773 1868655074:1939 \
-2061603714:8416 2078059438:1843 2096081301:7871 2254181791:6755 2294999243:1288 2312085457:7348 \
-2403058102:2013 2408861615:7086 2418258974:6803 2446578235:1763 2459008974:7415 2544882080:2084 \
-2557889467:7630 2604246863:1945 2635457937:7294 2715708567:2756 2828156890:7678 2892387715:8165 \
-2942375876:6932 3078110376:2100 3150741568:7919 3200421113:7083 3231744756:8030 3315061353:7046 \
-3353758475:1848 3355949171:7479 3420159560:1862 3514007021:5928 3527402387:1837 3547645389:7484 \
-3594101521:7367 3600543141:1680 3673997502:7527 3725584807:4294 3744566536:1856 3858171987:8464 \
-3864032646:3716 3866529185:2000 3932092849:7611 3967815212:7624 3998608678:2019 4089976439:7815 \
-4165783225:7767 4173807377:6883 4253608535:4279 "
+487025281:7920 496749766:7494 540826129:1922 569552923:1955 579679457:7195 610651202:1945 689064749:7757 \
+726743282:7094 783966572:2103 824992879:4294 854083536:7716 855403705:8078 926098358:7576 936214311:7747 \
+944094760:7902 1038690988:7216 1054098544:7174 1080868531:4274 1176040140:5926 1182158503:2041 \
+1354358007:7589 1359578667:2019 1387984096:6482 1407480734:2100 1422597710:8026 1431908953:2185 \
+1457356198:2084 1462020188:1881 1462891828:1939 1488579580:1798 1495983788:2000 1748711933:1926 \
+1750659443:7264 1779935112:6773 1868655074:1939 1955009861:1862 2061603714:8416 2078059438:1843 \
+2096081301:7871 2203379251:1955 2254181791:6755 2288036037:1680 2294999243:1288 2312085457:7348 \
+2361698035:1837 2403058102:2013 2408861615:7086 2418258974:6803 2446578235:1763 2459008974:7415 \
+2544882080:2084 2557889467:7630 2604246863:1945 2635457937:7294 2664095321:1961 2715708567:2756 \
+2828156890:7678 2892387715:8165 2942375876:6932 3077266784:2013 3078110376:2100 3150741568:7919 \
+3200421113:7083 3231744756:8030 3296772259:1843 3315061353:7046 3353758475:1848 3355949171:7479 \
+3420159560:1862 3475543899:1763 3514007021:5928 3527402387:1837 3547645389:7484 3594101521:7367 \
+3600543141:1680 3613872880:1926 3646314928:1922 3673997502:7527 3725584807:4294 3744566536:1856 \
+3825642135:2756 3858171987:8464 3864032646:3716 3866529185:2000 3881898462:1856 3932092849:7611 \
+3967815212:7624 3998608678:2019 4022914410:2103 4089976439:7815 4119002740:1881 4165783225:7767 \
+4173807377:6883 4196384212:1798 4253608535:4279 "
 
 # install_entry <src> <dest> — install_file for the tool flags' files, which also replaces a file an
 # earlier release installed and nobody has edited.
@@ -401,7 +405,7 @@ entry_body() {
 Run this review with the \`pantheon\` command. Do not review anything yourself: \`pantheon\` starts the
 reviewer with read limits that this session does not have.
 
-1. Run \`pantheon --version\`. It must be 0.5.2 or newer. If the command is missing or older, stop and
+1. Run \`pantheon --version\`. It must be 0.5.3 or newer. If the command is missing or older, stop and
    tell the user to run \`pipx install --force review-pantheon\`, or with Homebrew
    \`brew upgrade g-schumacher44/tap/review-pantheon\` (\`brew install\` if it's missing). Do not fall back to reviewing by hand.
 2. Run \`pantheon gate --branch --agents "$1"\` in the repo. It reviews the commits on the current branch
@@ -497,7 +501,7 @@ a `--dry-run` pass first unless the arguments explicitly request a live run.
 an existing `bootstrap.sh --prefix` install FIRST (default: `~/.review-pantheon/venv/bin/pantheon`;
 a custom `--prefix <dir>` lands at `<dir>/venv/bin/pantheon` — ask the user where they pointed it
 rather than assuming absence — use that path directly, or persist its printed `export PATH=...`
-line) before installing a second copy. `pantheon --version` must be 0.5.2 or newer; an older one needs
+line) before installing a second copy. `pantheon --version` must be 0.5.3 or newer; an older one needs
 an upgrade first. Only if `pantheon` is genuinely absent, install it
 (`pipx install review-pantheon` — run `pipx ensurepath` if it installs but stays off `PATH` —,
 `brew install g-schumacher44/tap/review-pantheon`, or `pip install -e .` from a checkout) — the
@@ -525,7 +529,7 @@ Reference under review: $ARGUMENTS
 Do not review anything yourself. `pantheon` starts the three reviewers with read limits that this
 session does not have.
 
-1. Run `pantheon --version`. It must be 0.5.2 or newer. If the command is missing or older, stop and
+1. Run `pantheon --version`. It must be 0.5.3 or newer. If the command is missing or older, stop and
    say so; the installed `gate` skill (`.claude/skills/gate/SKILL.md`) says how to find or install it.
 2. The reviewers see committed changes. Pick the case that fits:
    - **Commits on the current branch:** run `pantheon counsel --branch`.
@@ -697,7 +701,7 @@ EOF
   done
   cat <<EOF
 
-They run the \`pantheon\` command, 0.5.2 or newer. If \`pantheon --version\` says otherwise:
+They run the \`pantheon\` command, 0.5.3 or newer. If \`pantheon --version\` says otherwise:
 pipx install --force review-pantheon
 
 No gate files were installed (the generated workflow, personas, REVIEW_RULES.md) — those are
