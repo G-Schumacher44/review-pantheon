@@ -228,7 +228,7 @@ def test_workflow_dispatch_splits_diff_base_from_policy_anchor() -> None:
 
     wd_context = _step_named(action, "Resolve workflow_dispatch context (counsel mode)")
     assert re.search(
-        r'^\s*BASE_SHA="\$\(git merge-base "origin/\$\{DEFAULT_BRANCH\}" "\$HEAD_SHA"\)"\s*$', wd_context, re.M
+        r'^\s*BASE_SHA="\$\(git merge-base --all "origin/\$\{DEFAULT_BRANCH\}" "\$HEAD_SHA"\)"\s*$', wd_context, re.M
     ), (
         "action.yml: wd-context's base_sha (the DIFF base) must stay the merge-base of the "
         "default branch and HEAD — unchanged by this split"

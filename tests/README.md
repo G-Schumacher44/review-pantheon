@@ -47,11 +47,12 @@ directly (argv/PATH/environment construction, temp-file placement, `gate.conf` p
 console-script resolution, and similar). **No 1:1 duplication of the black-box exams** — a pytest
 file that would just re-run scenarios a `tests/test-*-python.sh` suite already covers as a black box
 doesn't get written; each file's own docstring states what black-box coverage it complements, not
-repeats (19 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
+repeats (20 files, `tests/test_*.py`; verified against `git ls-tree -r tests/test_*.py`):
 
 | Script | Covers |
 |---|---|
 | `tests/test_action_guard.py` | `tests/check_action_expressions.py` itself — one planted violation per YAML syntax form (block-scalar `run:`, single-line `run:`, `pull_request_target`, missing `env:` binding) plus the clean counterparts. The guard is CI's only enforcement of three SECURITY.md claims, so it needs a test that proves it can fail. |
+| `tests/test_basepin.py` | `pantheon.basepin`: a file git lists but can't read is refused, never taken as absent. Every `show` and `log` that names a commit ends its revisions with `--`. |
 | `tests/test_cli_agents_dir.py` | `pantheon.cli._agents_dir()`'s fallback-selection logic (mocked) — persona resolution from a real, non-editable `pip`/`pipx` install vs. a dev-checkout sibling directory. |
 | `tests/test_cli_helpers.py` | `pantheon.cli`'s pure-function seams no black-box suite drives directly — `_parse_conf_text` (the `gate.conf` key=value parser) — plus `_build_prompt`'s per-mode header shape and `_resolve_branch_context` against real git fixtures (both fail-closed refusals, the base-tip policy anchor, detached HEAD, dirty-tree warning). |
 | `tests/test_counsel_mode.py` | `action.yml`'s `mode: counsel` wiring (issue #95) — the `mode` input's default, that `Enforce gate result` is the only step gated off in counsel mode, the never-fails `Counsel result` step, the gate/counsel agent-selection carve-outs, and the `continue-on-error` carve-out on the steps between auth and the combine step. |

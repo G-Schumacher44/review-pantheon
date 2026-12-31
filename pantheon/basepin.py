@@ -35,7 +35,8 @@ boolean):
      silent-skip behavior, unchanged.
   1  REFUSED — a symlink in the chain resolves outside the repository root, has an absolute
      target, or the chain exceeds the depth bound (a cycle, or a deliberately pathological
-     chain). NEVER equivalent to absence: a caller must fail the whole run loud on this code.
+     chain), or git can't read the base commit or a file it lists there. NEVER equivalent to
+     absence: a caller must fail the whole run loud on this code.
 
 Issue #10's trailing-slash item, closed here (not just tracked): the bash original's component
 walk operates on the CALLER-SUPPLIED path verbatim, without first collapsing redundant
@@ -122,15 +123,30 @@ def normalize_repo_path(path: str) -> str | None:
     return "/".join(out)
 
 
+class _Unreadable(Exception):
+    """Git failed, which says nothing about whether the file is there."""
+
+
 def _ls_tree_mode(base_sha: str, path: str, repo_dir: str) -> str | None:
     result = execution.run_git(["ls-tree", base_sha, "--", path], cwd=repo_dir)
     if result.returncode != 0:
-        return None
+        raise _Unreadable(f"git could not list '{path}' at base {base_sha}")
     line = result.stdout.decode("utf-8", errors="replace").strip()
     if not line:
         return None
     # `<mode> <type> <sha>\t<name>` — the mode is the first whitespace-delimited field.
     return line.split()[0] if line.split() else None
+
+
+def _show(base_sha: str, path: str, repo_dir: str) -> bytes:
+    """The bytes of a file that git lists at ``base_sha``. ``--`` ends the revisions."""
+    result = execution.run_git(["show", "--no-textconv", f"{base_sha}:{path}", "--"], cwd=repo_dir)
+    if result.returncode != 0:
+        raise _Unreadable(
+            f"git could not read '{path}' at base {base_sha}. In a partial clone, "
+            f"`git show {base_sha}:{path}` fetches it"
+        )
+    return result.stdout
 
 
 def _walk_prefix_mode(base_sha: str, cur: str, repo_dir: str) -> tuple[str | None, str | None, str | None, bool]:
@@ -159,6 +175,15 @@ def base_pinned_read(base_sha: str, path: str, repo_dir: str = ".") -> BasePinne
     not an implicit process cwd, so behavior doesn't depend on whether the caller has already
     chdir'd into the target repo.
     """
+    try:
+        return _base_pinned_read(base_sha, path, repo_dir)
+    except _Unreadable as e:
+        msg = f"pantheon: {e} — refusing to go on as if it were absent."
+        print(f"::error::{msg}", file=sys.stderr)
+        return BasePinnedReadResult(status=REFUSED, error=msg)
+
+
+def _base_pinned_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedReadResult:
     normalized = normalize_repo_path(path)
     if normalized is None:
         # An unresolvable REQUESTED path (absolute, empty, climbs above root, or fully collapses
@@ -191,10 +216,7 @@ def base_pinned_read(base_sha: str, path: str, repo_dir: str = ".") -> BasePinne
             # No symlink anywhere along the path — every component was a plain tree/blob, and
             # prefix == cur (the walk consumed the whole path). `mode` is the leaf's own mode.
             if mode in ("100644", "100755"):
-                result = execution.run_git(["show", f"{base_sha}:{cur}"], cwd=repo_dir)
-                if result.returncode == 0:
-                    return BasePinnedReadResult(status=OK, content=result.stdout)
-                return BasePinnedReadResult(status=ABSENT, error=f"'git show' failed for '{cur}'")
+                return BasePinnedReadResult(status=OK, content=_show(base_sha, cur, repo_dir))
             # A tree (040000), gitlink/submodule (160000), or any other mode at the LEAF
             # position isn't readable content — treated as ordinary absence.
             return BasePinnedReadResult(
@@ -206,9 +228,7 @@ def base_pinned_read(base_sha: str, path: str, repo_dir: str = ".") -> BasePinne
         # whatever path (possibly empty) still follows it. Resolve `prefix` — target relative to
         # the symlink's OWN directory, normalized, refused if it escapes the repo root — then
         # substitute and restart.
-        target_result = execution.run_git(["show", f"{base_sha}:{prefix}"], cwd=repo_dir)
-        if target_result.returncode != 0:
-            return BasePinnedReadResult(status=ABSENT, error=f"symlink target unreadable for '{prefix}'")
+        raw_target = _show(base_sha, prefix, repo_dir)
         # surrogateescape, never "replace": a tracked symlink's target bytes are a real repo-tree
         # PATH COMPONENT this function goes on to `git ls-tree`/`show` again (via cur/prefix in
         # the next loop iteration) — losing bytes here (errors="replace" collapses any
@@ -220,7 +240,7 @@ def base_pinned_read(base_sha: str, path: str, repo_dir: str = ".") -> BasePinne
         # later passed to run_git() as part of a path — no other call site in this module decodes
         # a value that flows back into a subsequent git argv, so this is the only site that needs
         # this.
-        target = target_result.stdout.decode("utf-8", errors="surrogateescape").rstrip("\n")
+        target = raw_target.decode("utf-8", errors="surrogateescape").rstrip("\n")
 
         if target.startswith("/"):
             msg = (

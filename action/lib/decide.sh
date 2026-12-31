@@ -15,8 +15,9 @@ AGENT="$1"
 CHANGED="$RUNNER_TEMP/$AGENT-changed.txt"
 
 # A failure here must not stop the step: verdict.py reads the missing list as "can't confirm the
-# review" and says so in the comment.
+# review" and says so in the comment. More than one merge base counts as one (pantheon/cli.py's _merge_base).
 if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ] ||
+  [ "$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" | wc -l)" -ne 1 ] ||
   ! git diff --no-renames --ignore-submodules=none --name-only "$BASE_SHA...$HEAD_SHA" > "$CHANGED"; then
   rm -f "$CHANGED"
 fi

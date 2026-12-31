@@ -130,7 +130,9 @@ def _shows_patch(text: str, changed: list[str]) -> bool:
 def opened_the_change(messages: list[dict], changed_files: list[str], repo_root: str) -> bool:
     """True if a successful tool call returned any part of the change."""
     changed = [_unquote(name) for name in changed_files]
-    changed_paths = {os.path.realpath(os.path.join(repo_root, name)) for name in changed}
+    # The names as they are, compared with where a read ends up: a changed symlink can lead to a file
+    # outside the change.
+    changed_paths = {os.path.join(os.path.realpath(repo_root), name) for name in changed}
     calls = {
         b.get("id"): b
         for m in messages
@@ -154,12 +156,15 @@ def opened_the_change(messages: list[dict], changed_files: list[str], repo_root:
                     return True
             elif call.get("name") == "Bash":
                 text = _result_text(block)
-                shown = _shown_files(str(args.get("command", "")))
+                command = str(args.get("command", ""))
+                if "--name-only" in command and not re.search(r"[;&|\n]", command.replace("2>&1", "")):
+                    continue  # names, whatever they look like
+                shown = _shown_files(command)
                 # `show <ref>:<path>` prints a file, whose text could itself hold a patch, so only its
                 # path counts.
                 if text.strip() and any(name in changed for name in shown):
                     return True
-                if not shown and _shows_patch(text, changed):
+                if not shown and not text.startswith("tree ") and _shows_patch(text, changed):
                     return True
     return False
 
