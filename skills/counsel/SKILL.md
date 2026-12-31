@@ -30,7 +30,7 @@ shape exists) is the convention this tier is designed around, not an access rest
 ## Invoking it
 
 - **In a Claude Code session** (after `install.sh --claude`): `/counsel <reference>` runs `pantheon
-  counsel` on it and synthesizes the verdicts. Always run them through `pantheon`, 0.5.3 or newer, never
+  counsel` on it and synthesizes the verdicts. Always run them through `pantheon`, 0.6.0 or newer, never
   by taking on a persona in the session: `pantheon` gives the reviewers read limits that a session doesn't.
 - **From the CLI**: `pantheon counsel --branch` runs all three on the current branch's diff, prints
   the verdicts and posts nothing. It reads committed changes, so a plan has to be committed first;
@@ -40,9 +40,9 @@ shape exists) is the convention this tier is designed around, not an access rest
   the check. See
   [examples/review-counsel.yml](https://github.com/G-Schumacher44/review-pantheon/blob/main/examples/review-counsel.yml).
 - **Through the CLI gate** — a documented exception, not the default workflow:
-  `pantheon gate --pr <n> --agents "socrates diogenes plato"`. Mechanically this gates *exactly*
+  `pantheon gate --branch --agents "socrates diogenes plato"`. Mechanically this gates *exactly*
   like Artemis/Apollo would: a `NO_GO`/`GUT`/`FRACTURED` verdict produces the same 🔴 blocked
-  comment and nonzero exit a `STOP` from Artemis would. "Counsel never gates" is a usage
+  result and nonzero exit a `STOP` from Artemis would. "Counsel never gates" is a usage
   convention (only Artemis/Apollo run automatically in CI) — the CLI itself doesn't distinguish
   gate agents from counsel agents. Don't wire a counsel-only `--agents` list into an automatic CI
   step expecting advisory-only behavior; it will block.

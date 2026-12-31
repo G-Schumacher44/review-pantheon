@@ -44,9 +44,7 @@ access. Doc index: [docs/README.md](docs/README.md). Binding contract: [DESIGN.m
          those, so confirm it is green on the `main` commit before tagging.
       5. **Build and publish.** Only if step 4 passes: builds `review-pantheon-vX.Y.Z.tar.gz`
          (`agents/`, `skills/`, `pantheon/`, `pyproject.toml`, `bootstrap.sh`, `install.sh`,
-         `REVIEW_RULES.example.md`, `gate.conf.example`, `LICENSE`, `README.md`) — no `action/`
-         entry: `install.sh`'s Way A generates its thin-caller workflow at install time instead
-         of vendoring one (issue #36) — generates `SHA256SUMS`, and publishes both as a GitHub
+         `REVIEW_RULES.example.md`, `gate.conf.example`, `LICENSE`, `README.md`) — generates `SHA256SUMS`, and publishes both as a GitHub
          Release with auto-generated notes.
       6. **Publish to PyPI.** Only if step 5 succeeds: builds the sdist + wheel
          (`python -m build`) and publishes them via PyPI's trusted publisher — OIDC only, no API
@@ -69,6 +67,16 @@ access. Doc index: [docs/README.md](docs/README.md). Binding contract: [DESIGN.m
       though PyPI, the GitHub Release, and `v1` have all advanced. `action.yml`'s branding block
       (`branding:`) already satisfies Marketplace's listing requirements, so this is a checkbox,
       not a follow-up implementation task.
+
+## Moving to a newer Claude Code
+
+The action installs the version named in `pantheon/claude_install.py`. Update it in an ordinary PR to `dev`:
+
+1. Pick a version: `npm view @anthropic-ai/claude-code dist-tags`. `stable` is the usual choice.
+2. Change `VERSION`, and the hash of each platform with it. Each hash is `dist.integrity` in
+   `https://registry.npmjs.org/@anthropic-ai/claude-code-<platform>/<version>`, without the `sha512-` in front.
+3. Run `pytest -q tests/test_claude_install.py`, then a real review with that version on your machine:
+   `pantheon gate --branch`. If it offers a reviewer any other tool, the review stops and says so.
 
 ## Moving the `v1` major tag
 

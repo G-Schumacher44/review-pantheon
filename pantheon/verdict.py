@@ -1,15 +1,7 @@
 """pantheon.verdict — the verdict-extraction-and-decision path.
 
-This is the ONE Python implementation of the rule DESIGN.md's "Verdict contract" section
-describes. It absorbed the standalone ``action/decide_verdict.py`` script's logic byte-for-byte
-(same decision order, same fields, same fail-closed posture) — "byte-identical DECISIONS are the
-requirement now." The switchover is complete: ``action.yml``'s "Decide verdict" steps invoke this
-module directly (by its own absolute path — never ``-m``, see that file's header comment), and
-``action/decide_verdict.py`` itself was removed alongside the rest of the bash CLI in #29.
-
-This module also replaced the retired bash CLI's ``verdict.sh`` (the bash+jq half of the same
-two-runtime rule, removed in #29) for the CLI lane — ``pantheon.cli`` now calls this module
-directly. Both implementations documented the same decision order; this module keeps it identical:
+This is the one implementation of the rule in DESIGN.md's "Verdict contract" section. Both the CLI and the
+GitHub Action reach it through :mod:`pantheon.review`. In order:
 
   1. Extract the trailing JSON object (parse-anchored suffix scan — see ``extract_last_json``).
   2. The parsed candidate must be exactly one JSON document (nothing after it) and an object with
@@ -30,26 +22,13 @@ directly. Both implementations documented the same decision order; this module k
      isn't already red, force color=red and invariant_fired=True — even when the stated
      ``verdict`` word itself was invalid. An object that failed step 3 never reaches this step.
 
-Every candidate this module parses goes through ``pantheon.jqjson`` — not a direct call anywhere
-in this file to Python's own json module's parse/serialize entry points. See that module's own
-module docstring for why: this port found
-three straight rounds of the same class of divergence (a non-standard JSON-extension token, a
-lone surrogate, a pathologically long integer) by patching one Python-specific failure mode at a
-time, which never converges — ``pantheon.jqjson`` is the single, catch-all-postured place this
-port's own parsing now lives, so this file and ``pantheon.render`` don't each carry their own
-copy of that judgment call.
+Every candidate goes through ``pantheon.jqjson``, never Python's own ``json``. That module says why.
 
-Fixture suite: tests/test-verdict-decision-python.sh — the black-box Python equivalent of the
-original bash-internal suite (tests/test-verdict-decision.sh, which sourced the retired bash
-CLI's verdict.sh and exec'd action/decide_verdict.py directly, and was removed alongside the bash
-CLI in #29). Drives this module the same way the original suite drove action/decide_verdict.py:
-as a subprocess, via ``python3 -m pantheon.verdict <expected-agent> <raw-output-file>``.
+Fixture suite: tests/test-verdict-decision-python.sh.
 """
 
 from __future__ import annotations
 
-import os
-import secrets
 import sys
 
 from pantheon import evidence, jqjson
@@ -66,6 +45,8 @@ VOCAB: dict[str, dict[str, str]] = {
 }
 
 REQUIRED_KEYS = {"agent", "verdict", "has_blocker", "findings", "summary"}
+
+MAX_SCAN_CHARS = 20_000
 
 SEVERITIES = {"blocker", "should_fix", "note"}
 
@@ -106,6 +87,14 @@ def extract_last_json(raw: str) -> str:
     the rightmost ``{`` starts whichever object comes last, and if it's complete on its own,
     nothing about an earlier object is ever consulted.
     """
+    try:
+        if isinstance(jqjson.loads(raw), dict):
+            return raw
+    except jqjson.JqParseError:
+        pass
+    # Trying every "{" takes time that grows with the square of the length.
+    if len(raw) > MAX_SCAN_CHARS:
+        return ""
     for i in range(len(raw) - 1, -1, -1):
         if raw[i] != "{":
             continue
@@ -207,8 +196,8 @@ def type_strict_ok(verdict_obj: dict) -> bool:
 
 def decide(expected_agent: str, raw: str, record: evidence.RunRecord | None = None) -> dict:
     """Full decision pipeline: extract -> parse -> required keys -> type-strict validation ->
-    vocabulary lookup -> evidence check -> blocker invariant. ``record`` is ``None`` for a lane
-    that keeps no record of the run, which skips the evidence check. Otherwise the same decision
+    vocabulary lookup -> evidence check -> blocker invariant. ``record`` is ``None`` when
+    there is no run to check, which skips the evidence check. Otherwise the same decision
     order as the retired bash CLI's verdict.sh's decide_verdict() and action/decide_verdict.py's
     decide() — see this module's docstring for the full rule. Always returns a decision dict; never
     raises on malformed input (malformed input is exactly what this function exists to classify, not
@@ -289,10 +278,14 @@ def decide(expected_agent: str, raw: str, record: evidence.RunRecord | None = No
         if color == "unverified":
             reason = f"verdict '{verdict}' from agent field '{agent_field}' is outside the allowed vocabulary"
         elif color in ("green", "yellow") and record is not None:
-            missing = evidence.missing_evidence(record)
-            if missing:
+            coverage = evidence.coverage(record)
+            if coverage.missing:
                 color = "unverified"
-                reason = top = missing
+                reason = top = coverage.missing
+            elif coverage.not_seen:
+                color = "yellow"
+                reason = evidence.not_seen_note(coverage.not_seen)
+                top = reason if top == "no findings" else top
 
     invariant_fired = False
     if blocker_present(verdict_obj) and color != "red":
@@ -314,123 +307,23 @@ def decide(expected_agent: str, raw: str, record: evidence.RunRecord | None = No
     }
 
 
-def emit_github_output(decision: dict) -> None:
-    """Appends the legacy step-output keys (``color``, ``verdict``, ``summary``, ``top_finding``,
-    ``findings_json``, ``invariant_fired``, ``reason``) to ``$GITHUB_OUTPUT`` when that env var is
-    set — a no-op everywhere else (this module's own migration-exam fixture,
-    tests/test-verdict-decision-python.sh, never sets it, and neither does a plain CLI-lane
-    invocation). This is workflow plumbing, not part of the decision rule itself (see this
-    module's own docstring) — added at port slice 5, absorption, so that this module's own
-    "Decide verdict" invocation (``action.yml``'s five composite steps) can read the result back
-    via ``steps.<id>.outputs.*`` downstream.
-
-    The wire format: every key uses the multi-line-safe ``<<delim`` heredoc convention, with a
-    random per-call delimiter via :mod:`secrets` so a value's own text can never terminate the
-    heredoc early. This is the authoritative description — the bash-era ``action/decide_verdict.py``
-    it was originally written to match no longer exists (retired with the bash CLI), and the format
-    has since diverged from it deliberately: ``color`` and ``verdict`` moved from the single-line
-    ``key=value`` form to the heredoc form to close a $GITHUB_OUTPUT injection (see the comment at
-    the write site below).
-    Every JSON serialize here goes through :mod:`pantheon.jqjson`, never a bare
-    ``json.dumps`` call — this module's own "JSON boundary" rule (see the module docstring)."""
-    gh_out = os.environ.get("GITHUB_OUTPUT")
-    if not gh_out:
-        return
-    delim = "pantheon_" + secrets.token_hex(16)
-    verdict_json = decision["verdict_json"]
-    summary = verdict_json.get("summary", "") if isinstance(verdict_json, dict) else ""
-    with open(gh_out, "a", encoding="utf-8") as out:
-        # EVERY model-derived value uses the random-delimiter heredoc form, with NO exceptions —
-        # `key=value` is a single-line format, so one interior newline in the value injects
-        # arbitrary additional output keys, and duplicate keys are last-wins in the runner.
-        # `verdict` is the model's own `.verdict` string: vocabulary lookup decides the COLOR from
-        # it, but the raw string is still what gets written here, and `jqjson.subst` strips only
-        # TRAILING newlines. A prompt-injected `"verdict": "STOP\ncolor=green\ninvariant_fired=
-        # false"` therefore appended its own `color=green` after the real one and flipped the
-        # gate to a pass — defeating the blocker invariant below, which is the mechanical backstop
-        # SECURITY.md points at precisely BECAUSE a compromised agent can lie about its verdict.
-        # (Caught by a pre-flip security review. `color` is VOCAB-derived and structurally
-        # constrained, but it gets the same treatment so no future reader has to re-derive which
-        # of these two is safe — the rule is uniform: heredoc, always.)
-        out.write(f"color<<{delim}\n{decision['color']}\n{delim}\n")
-        out.write(f"verdict<<{delim}\n{decision['verdict']}\n{delim}\n")
-        out.write(f"summary<<{delim}\n{summary}\n{delim}\n")
-        out.write(f"top_finding<<{delim}\n{decision['top_finding']}\n{delim}\n")
-        out.write(f"findings_json<<{delim}\n{jqjson.dumps(verdict_json, ensure_ascii=True)}\n{delim}\n")
-        # invariant_fired / reason: needed by the combined-comment renderer (pantheon.render, via
-        # action.yml's combine step) to show the "stated verdict was overridden" notice when the
-        # blocker invariant fired.
-        # SAFE as a single line, and the ONLY exception: this value is a boolean literal this
-        # module computes, never model-derived. Do not copy this line as a template for a new key —
-        # anything carrying model text needs the heredoc form above, or the injection reopens.
-        out.write(f"invariant_fired={'true' if decision['invariant_fired'] else 'false'}\n")
-        reason = decision.get("reason") or ""
-        out.write(f"reason<<{delim}\n{reason}\n{delim}\n")
-
-
-def _read_or_none(path: str) -> str | None:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            return fh.read()
-    except OSError:
-        return None
-
-
 def main(argv: list[str] | None = None) -> int:
-    """``python3 -m pantheon.verdict <expected-agent> <raw-output-file>`` — the black-box CLI
-    shim the migration-exam harness needs to drive this module as a subprocess, the same way
-    tests/test-verdict-decision.sh's original bash-internal suite (removed in #29) drove
-    action/decide_verdict.py. Deliberately mirrors decide_verdict.py's own
-    ``main()`` argv shape and exit-code contract (0 = green/yellow, 1 = red/unverified, 2 =
-    usage) — this is the CLI surface that lets a fixture written for one runtime run unchanged
-    against the other.
-    """
+    """``python3 -m pantheon.verdict <expected-agent> <raw-output-file>`` prints the decision as JSON.
+    Exits 0 for green or yellow, 1 for red or unverified, 2 for a usage mistake. This is how
+    tests/test-verdict-decision-python.sh drives the rule."""
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) not in (2, 4):
-        print(
-            "usage: python3 -m pantheon.verdict <expected-agent> <raw-output-file> "
-            "[<run-record-file> <changed-files-file>]",
-            file=sys.stderr,
-        )
+    if len(argv) != 2:
+        print("usage: python3 -m pantheon.verdict <expected-agent> <raw-output-file>", file=sys.stderr)
         return 2
-
-    expected_agent, raw_file = argv[:2]
-    record = None
-    if len(argv) == 4:
-        transcript, changed = _read_or_none(argv[2]), _read_or_none(argv[3])
-        record = evidence.RunRecord(
-            transcript=transcript or "",
-            changed_files=None if changed is None else [f for f in changed.split("\n") if f],
-        )
     try:
-        with open(raw_file, errors="replace") as fh:
+        with open(argv[1], errors="replace") as fh:
             raw = fh.read()
     except OSError as e:
-        decision = {
-            "agent": expected_agent,
-            "color": "unverified",
-            "verdict": "UNVERIFIED",
-            "reason": f"could not read agent output: {e}",
-            "invariant_fired": False,
-            "top_finding": f"could not read agent output: {e}",
-            "verdict_json": {},
-        }
-    else:
-        decision = decide(expected_agent, raw, record)
-
-    # ensure_ascii=True (jqjson's non-default) preserves action/decide_verdict.py's own existing
-    # stdout behavior byte-for-byte — that file's bare, unadorned dump-and-print call never
-    # overrode ensure_ascii either, and this line's whole job is staying byte-identical to it.
-    print(jqjson.dumps(decision, ensure_ascii=True))
-    emit_github_output(decision)
-
-    if decision["color"] in ("red", "unverified"):
-        print(
-            f"::error::{expected_agent} verdict is {decision['color']} ({decision['verdict']}) — {decision['reason']}",
-            file=sys.stderr,
-        )
+        print(f"could not read {argv[1]}: {e}", file=sys.stderr)
         return 1
-    return 0
+    decision = decide(argv[0], raw)
+    print(jqjson.dumps(decision, ensure_ascii=True))
+    return 0 if decision["color"] in ("green", "yellow") else 1
 
 
 if __name__ == "__main__":
