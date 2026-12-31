@@ -436,14 +436,17 @@ def test_build_readonly_argv_refuses_a_dash_prefixed_diff_range_looking_argument
         execution.build_readonly_argv(["diff", "--stat=main..head"])
 
 
+FORCED = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short"]
+
+
 def test_build_readonly_argv_accepts_a_plain_positional_argument_without_a_dash() -> None:
     # Regression-direction guard: a genuinely plain (non-dash) argument must NOT be refused by
     # this same check — proves the fixtures above are exercising the dash-prefix branch
     # specifically, not some other, over-broad refusal.
     assert execution.build_readonly_argv(["status"]) == ["status"]
-    # log's own return value now also carries the forced --no-ext-diff/--no-textconv (see
+    # log's own return value also carries the forced diff flags (see
     # test_build_readonly_argv_forces_no_ext_diff_and_no_textconv_on_log below for why).
-    assert execution.build_readonly_argv(["log", "main"]) == ["log", "--no-ext-diff", "--no-textconv", "main"]
+    assert execution.build_readonly_argv(["log", "main"]) == ["log", *FORCED, "main"]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -466,8 +469,7 @@ def test_build_readonly_argv_accepts_a_safe_flag_on_log() -> None:
     assert execution.build_readonly_argv(["log", "--oneline"]) == [
         "log",
         "--oneline",
-        "--no-ext-diff",
-        "--no-textconv",
+        *FORCED,
     ]
 
 

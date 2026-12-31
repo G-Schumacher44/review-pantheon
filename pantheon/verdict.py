@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         transcript, changed = _read_or_none(argv[2]), _read_or_none(argv[3])
         record = evidence.RunRecord(
             transcript=transcript or "",
-            changed_files=None if changed is None else [f for f in changed.splitlines() if f],
+            changed_files=None if changed is None else [f for f in changed.split("\n") if f],
         )
     try:
         with open(raw_file, errors="replace") as fh:

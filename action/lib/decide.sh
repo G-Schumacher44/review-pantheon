@@ -17,7 +17,7 @@ CHANGED="$RUNNER_TEMP/$AGENT-changed.txt"
 # A failure here must not stop the step: verdict.py reads the missing list as "can't confirm the
 # review" and says so in the comment.
 if [ -z "${BASE_SHA:-}" ] || [ -z "${HEAD_SHA:-}" ] ||
-  ! git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" > "$CHANGED"; then
+  ! git diff --no-renames --ignore-submodules=none --name-only "$BASE_SHA...$HEAD_SHA" > "$CHANGED"; then
   rm -f "$CHANGED"
 fi
 

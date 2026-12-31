@@ -175,12 +175,12 @@ else
 fi
 
 SHA_STATE="$WORKDIR/sha-lookup.json"
-printf '{"7":{"reviewed_sha":"abc123"},"8":{}}' > "$SHA_STATE"
+printf '{"7":{"reviewed_sha":"abc1230000000000000000000000000000000000"},"8":{}}' > "$SHA_STATE"
 present_sha="$(pycall "state.reviewed_sha_for(state.load_state('$SHA_STATE'), '7')")"
-if [[ "$present_sha" == "abc123" ]]; then
+if [[ "$present_sha" == "abc1230000000000000000000000000000000000" ]]; then
   pass "reviewed_sha_for(): a present PR entry returns its reviewed_sha"
 else
-  fail "reviewed_sha_for(): expected 'abc123', got '$present_sha'"
+  fail "reviewed_sha_for(): expected 'abc1230000000000000000000000000000000000', got '$present_sha'"
 fi
 
 missing_key_sha="$(pycall "state.reviewed_sha_for(state.load_state('$SHA_STATE'), '8')")"

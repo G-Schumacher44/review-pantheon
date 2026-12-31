@@ -23,6 +23,8 @@ import pytest
 
 from pantheon import state
 
+COMMIT = "deadbeef" * 5
+
 
 def test_update_state_writes_its_temp_file_next_to_state_file_not_in_workdir(tmp_path) -> None:
     # workdir and the state file's own directory are deliberately DIFFERENT directories — the
@@ -35,12 +37,12 @@ def test_update_state_writes_its_temp_file_next_to_state_file_not_in_workdir(tmp
     state_file = state_dir / ".review-gate-state.json"
     state_file.write_text("{}")
 
-    state.update_state("green", "42", "deadbeefcafe", str(state_file), str(workdir))
+    state.update_state("green", "42", COMMIT, str(state_file), str(workdir))
 
     assert os.listdir(workdir) == []
     # Only the final state file remains in its own directory — no leftover temp file.
     assert os.listdir(state_dir) == [".review-gate-state.json"]
-    assert state.reviewed_sha_for(state.load_state(str(state_file)), "42") == "deadbeefcafe"
+    assert state.reviewed_sha_for(state.load_state(str(state_file)), "42") == COMMIT
 
 
 def test_update_state_cleans_up_its_temp_file_on_a_write_failure(tmp_path, monkeypatch) -> None:
@@ -56,7 +58,7 @@ def test_update_state_cleans_up_its_temp_file_on_a_write_failure(tmp_path, monke
 
     monkeypatch.setattr(state.os, "replace", _raise_replace)
 
-    state.update_state("green", "42", "deadbeefcafe", str(state_file), str(workdir))
+    state.update_state("green", "42", COMMIT, str(state_file), str(workdir))
 
     # The original file is untouched (the simulated failure happened before the swap), and no
     # leftover .json.tmp file was left behind in state_dir.
@@ -164,7 +166,7 @@ def test_update_state_warns_and_returns_on_an_unwritable_directory_never_raises(
     unwritable = _unwritable_dir(tmp_path)
     state_file = unwritable / "state.json"
 
-    state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
 
     captured = capsys.readouterr()
     assert "failed to create" in captured.err
@@ -263,7 +265,7 @@ def test_update_state_warns_and_returns_on_a_dangling_symlink_never_raises_never
     state_file = checkout / ".review-gate-state.json"
     os.symlink(str(target), str(state_file))
 
-    state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
 
     captured = capsys.readouterr()
     assert "failed to create" in captured.err
@@ -293,22 +295,22 @@ def test_update_state_returns_false_on_an_unwritable_directory_for_a_green_verdi
     # Live pre-fix reproduction: before this fix, update_state() had no return value at all
     # (implicitly None) — `ok is False` fails against `None`; after the fix, a write attempted
     # for a green/yellow overall that then fails returns exactly False.
-    ok = state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    ok = state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
     assert ok is False
 
 
 def test_update_state_returns_false_on_an_unwritable_directory_for_a_yellow_verdict(tmp_path) -> None:
     unwritable = _unwritable_dir(tmp_path)
     state_file = unwritable / "state.json"
-    assert state.update_state("yellow", "42", "deadbeefcafe", str(state_file), str(tmp_path)) is False
+    assert state.update_state("yellow", "42", COMMIT, str(state_file), str(tmp_path)) is False
 
 
 def test_update_state_returns_true_on_a_successful_write(tmp_path) -> None:
     state_file = tmp_path / "state.json"
     state_file.write_text("{}")
-    ok = state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    ok = state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
     assert ok is True
-    assert state.reviewed_sha_for(state.load_state(str(state_file)), "42") == "deadbeefcafe"
+    assert state.reviewed_sha_for(state.load_state(str(state_file)), "42") == COMMIT
 
 
 def test_update_state_returns_true_when_no_write_is_attempted_for_red_or_unverified(tmp_path) -> None:
@@ -317,8 +319,8 @@ def test_update_state_returns_true_when_no_write_is_attempted_for_red_or_unverif
     # returns True (nothing this call needed to do went wrong).
     state_file = tmp_path / "state.json"
     state_file.write_text("{}")
-    assert state.update_state("red", "42", "deadbeefcafe", str(state_file), str(tmp_path)) is True
-    assert state.update_state("unverified", "42", "deadbeefcafe", str(state_file), str(tmp_path)) is True
+    assert state.update_state("red", "42", COMMIT, str(state_file), str(tmp_path)) is True
+    assert state.update_state("unverified", "42", COMMIT, str(state_file), str(tmp_path)) is True
 
 
 def test_update_state_cli_shim_exits_nonzero_on_a_failed_write(tmp_path) -> None:
@@ -330,7 +332,7 @@ def test_update_state_cli_shim_exits_nonzero_on_a_failed_write(tmp_path) -> None
     unwritable = _unwritable_dir(tmp_path)
     state_file = unwritable / "state.json"
 
-    rc = state_module._update_cli(["green", "42", "deadbeefcafe", str(state_file), str(tmp_path)])
+    rc = state_module._update_cli(["green", "42", COMMIT, str(state_file), str(tmp_path)])
     assert rc != 0
 
 
@@ -340,7 +342,7 @@ def test_update_state_cli_shim_exits_zero_on_success(tmp_path) -> None:
     state_file = tmp_path / "state.json"
     state_file.write_text("{}")
 
-    rc = state_module._update_cli(["green", "42", "deadbeefcafe", str(state_file), str(tmp_path)])
+    rc = state_module._update_cli(["green", "42", COMMIT, str(state_file), str(tmp_path)])
     assert rc == 0
 
 
@@ -392,7 +394,7 @@ def test_update_state_on_an_empty_existing_file_matches_bashs_real_no_record_qui
     state_file = tmp_path / "state.json"
     state_file.write_text("")
 
-    ok = state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    ok = state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
 
     assert ok is True  # the operation "succeeds" -- matches bash's own exit-0 shape
     assert state_file.read_text() == ""  # but records NOTHING -- the file stays empty
@@ -403,7 +405,7 @@ def test_update_state_on_a_whitespace_only_existing_file_matches_bashs_real_no_r
     state_file = tmp_path / "state.json"
     state_file.write_text("  \n")
 
-    ok = state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    ok = state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
 
     assert ok is True
     assert state_file.read_text() == ""
@@ -433,7 +435,7 @@ def test_update_state_empty_file_write_matches_real_jq_live(tmp_path) -> None:
             "42",
             "--arg",
             "sha",
-            "deadbeefcafe",
+            COMMIT,
             '.[$pr] = {"reviewed_sha": $sha}',
             str(empty_file),
         ],
@@ -448,7 +450,7 @@ def test_update_state_still_refuses_genuinely_malformed_non_empty_existing_conte
     state_file = tmp_path / "state.json"
     state_file.write_text("not valid json at all { { {")
 
-    ok = state.update_state("green", "42", "deadbeefcafe", str(state_file), str(tmp_path))
+    ok = state.update_state("green", "42", COMMIT, str(state_file), str(tmp_path))
 
     assert ok is False
     assert state_file.read_text() == "not valid json at all { { {"

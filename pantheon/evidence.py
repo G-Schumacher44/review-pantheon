@@ -118,7 +118,8 @@ def _patched_file(header: str) -> str | None:
 
 
 def _shows_patch(text: str, changed: list[str]) -> bool:
-    for line in text.splitlines():
+    # Git ends its lines with \n only. splitlines() breaks at other characters too.
+    for line in text.split("\n"):
         if line.startswith("diff --git ") and _patched_file(line) in changed:
             return True
         if line.startswith(("rename from ", "rename to ")) and _unquote(line.split(" ", 2)[2]) in changed:

@@ -2,8 +2,9 @@
 
 Replaces the ``update_review_gate_state()`` function and the ``SEEN_SHA``/ancestry logic that
 used to live inline in the retired bash CLI's ``review-gate`` script (removed in #29).
-``.review-gate-state.json`` lives at the TARGET repo's
-root (the repo being gated, not this package's own checkout), shape
+:data:`STATE_FILE_NAME` lives in the TARGET repo's git folder (the repo being gated, not this
+package's own checkout; ``pantheon.cli``'s ``_state_file()`` resolves it). It decides how much of a PR
+gets reviewed, so it is never read from the files under review. Its shape is
 ``{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...]}}`` — see docs/CLI.md's ["The state / follow-up
 model"](../docs/CLI.md#the-state--follow-up-model) for the full behavioral contract this module
 implements:
@@ -41,6 +42,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -48,6 +50,8 @@ import tempfile
 from pantheon import execution, jqjson
 
 __all__ = [
+    "OLD_STATE_FILE_NAME",
+    "STATE_FILE_NAME",
     "bootstrap_state_file",
     "load_state",
     "load_state_or_raise",
@@ -57,6 +61,15 @@ __all__ = [
     "update_state",
     "main",
 ]
+
+
+STATE_FILE_NAME = "review-gate-state.json"
+# Where versions before 0.5.3 kept it: the root of the working tree. Named only so the CLI can say it
+# no longer reads that file.
+OLD_STATE_FILE_NAME = ".review-gate-state.json"
+
+# The full commit ids `update_state` records. A shorter or symbolic name can come to mean another commit.
+_COMMIT_ID_RE = re.compile(r"[0-9a-f]{40}")
 
 
 class StateFileMalformed(Exception):
@@ -83,14 +96,14 @@ def bootstrap_state_file(state_file: str) -> None:
     ``[[ -f "$STATE_FILE" ]] || echo '{}' > "$STATE_FILE"`` line, which ran before the
     dry-run/draft-skip branches are even reached (docs/CLI.md's own documented caveat: a
     ``--dry-run`` against a target repo that has never run the gate before still leaves a fresh,
-    empty state file in the working tree). A no-op if the file already exists as a REGULAR file
+    empty state file in its git folder). A no-op if the file already exists as a REGULAR file
     (or any non-symlink), regardless of its current content — this never overwrites an existing
     (possibly non-empty) state file.
 
     **Refuses a symlink at ``state_file`` outright, dangling or not — issue #21 P2, a Codex
-    review finding on this port's own PR.** ``state_file`` lives in the TARGET repo's own working
-    tree (this module's own docstring), which for a fork PR's CI run IS that PR's own checkout —
-    100% attacker-controlled content, same threat model :mod:`pantheon.execution`'s whole module
+    review finding on this port's own PR.** Before 0.5.3 ``state_file`` lived in the TARGET repo's
+    own working tree, which for a fork PR's CI run IS that PR's own checkout — 100% attacker-controlled
+    content, same threat model :mod:`pantheon.execution`'s whole module
     docstring opens with. A hostile PR that commits ``.review-gate-state.json`` as a DANGLING
     symlink (pointing at a path that doesn't exist, e.g. ``../../../etc/cron.d/evil``) defeats the
     pre-fix version of this check: ``os.path.exists()`` follows symlinks and returns False for a
@@ -246,7 +259,8 @@ def reviewed_sha_for(state: dict, pr_number: str, agents: list[str] | None = Non
     With ``agents`` (the panel about to run), the SHA only counts when every one of them took part
     in the recorded pass. A counsel run or an ``--agents`` subset must not make a later gate run
     skip, or narrow its diff to, commits its own agents never saw. An entry that doesn't say who
-    reviewed it reads as "not reviewed", which costs one full review."""
+    reviewed it reads as "not reviewed", which costs one full review. So does one whose SHA isn't a
+    full commit id."""
     entry = state.get(str(pr_number))
     if not isinstance(entry, dict):
         return None
@@ -255,7 +269,7 @@ def reviewed_sha_for(state: dict, pr_number: str, agents: list[str] | None = Non
         if not isinstance(recorded, list) or any(a not in recorded for a in agents):
             return None
     sha = entry.get("reviewed_sha")
-    return sha if isinstance(sha, str) and sha else None
+    return sha if isinstance(sha, str) and _COMMIT_ID_RE.fullmatch(sha) else None
 
 
 def is_ancestor(candidate_sha: str, ref: str, cwd: str | None = None) -> bool:

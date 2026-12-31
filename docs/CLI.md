@@ -39,7 +39,7 @@ branch you are standing on, **before any PR exists**, and prints the verdict ins
 | `--provider <lane>` | no | `gate.conf`'s `provider=`, else `claude` | Provider lane in `pantheon.providers` (`claude`, `codex`, `gemini`, `cursor`). Unknown lane name fails fast. Every lane but `claude` also needs `--execution trusted`. |
 | `--agents "a b c"` | no | `gate.conf`'s `agents=`, else `"artemis apollo"` | Space-separated agent list. Each name must be one of `artemis apollo diogenes plato socrates`; an empty resolved list is a hard error. |
 | `--execution <tier>` | no | `readonly` | `readonly` restricts Bash to the read-only git wrapper; `trusted` restores full Bash. Only this flag can turn `trusted` on. See [Execution tiers](#execution-tiers-readonly-vs-trusted). |
-| `--dry-run` | no | off | Builds prompts and prints the would-be comment; calls no provider, posts nothing, records no `reviewed_sha` for the PR. Can still bootstrap an empty `.review-gate-state.json` — see [caveat below](#the-state--follow-up-model). |
+| `--dry-run` | no | off | Builds prompts and prints the would-be comment; calls no provider, posts nothing, records no `reviewed_sha` for the PR. Can still bootstrap an empty state file in the git folder — see [caveat below](#the-state--follow-up-model). |
 | `-h`, `--help` | no | — | Prints usage and exits 0. |
 
 An explicit `--execution` is resolved immediately, before any `gh`/network call — it's an
@@ -122,6 +122,7 @@ as a write).
   bare `--`. `diff` additionally requires exactly one positional argument that is a real,
   independently-resolved revision range (`A..B`/`A...B`), not just a string containing `..`.
 - Forced on every call: `--no-ext-diff --no-textconv` (closes configured diff/textconv drivers),
+  `--ignore-submodules=none --submodule=short` (a submodule's new commit always shows, as a patch),
   `-c core.fsmonitor=false` (closes a configured fsmonitor hook), `-c core.pager=cat` +
   `GIT_PAGER=cat`/`PAGER=cat` (no pager), `GIT_EDITOR=true`/`GIT_SEQUENCE_EDITOR=true`/`-c
   core.editor=true` (no editor spawn), `-c log.showSignature=false` (no gpg subprocess),
@@ -169,20 +170,21 @@ content being reviewed; not a substitute for `readonly` anywhere else.
 
 ## The state / follow-up model
 
-`.review-gate-state.json` lives at the target repo's root, bootstraps itself to `{}` on first
-run. Shape: `{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...]}}`.
+`review-gate-state.json` lives in the target repo's git folder (`.git/`, shared by all its linked
+worktrees) and bootstraps itself to `{}` on first run. Nothing is written to the working tree.
+Shape: `{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...]}}`.
 
 **A recorded SHA only counts for the agents that reviewed it.** After a `pantheon counsel` run, or
 a gate run with fewer agents, `pantheon gate` still reviews the full PR. An entry with no `agents`
 list, written by 0.4.0 or earlier, also gets one full review.
 
-**"Git-ignored" is a Way-A (`install.sh`) claim, not a universal one.** Only `install.sh` appends
-`.review-gate-state.json` to the target repo's `.gitignore` for you. Running `pantheon gate`
-straight from a review-pantheon checkout, or via a `bootstrap.sh` (Way B) install, adds no
-`.gitignore` entry to the target repo at all — including on the very first run, which can be a
-`--dry-run`. If you're on the CLI-only path (no `install.sh`), add
-`.review-gate-state.json` to your target repo's `.gitignore` yourself before your first run, or
-the file will sit untracked-but-visible and can get accidentally `git add -A`'d into a commit.
+**Upgrading from 0.5.2 or earlier.** Those versions kept the record in `.review-gate-state.json` at the
+root of the working tree. That file is no longer read or written, and nothing is carried over from it, so
+each open PR gets one full review. You can delete the old file. `install.sh` still adds it to
+`.gitignore`, so one that's left over stays out of your commits.
+
+To have the next run review a whole PR again, delete `review-gate-state.json` from the git folder. A fresh
+clone starts without a record.
 
 - **Same head SHA already recorded** → the run is a no-op: a note to stderr, exit 0, nothing
   posted.
@@ -195,8 +197,7 @@ the file will sit untracked-but-visible and can get accidentally `git add -A`'d 
   ancestry (`git merge-base --is-ancestor`), not just that the old SHA still exists as a fetchable
   object (it can be fetchable and no longer an ancestor). When ancestry fails, it falls back to
   reviewing the **full PR diff again**, with a note in the prompt explaining why — expected
-  after any force-push, not a bug, and not something that needs `.review-gate-state.json`
-  cleared by hand.
+  after any force-push, not a bug, and not something that needs the state file cleared by hand.
 - **The recording rule is green/yellow-only, on purpose.** The state file's `reviewed_sha` entry
   is written only after a successful `gh pr comment` post **and** only when the overall result is
   `green` or `yellow`. A `red` or `unverified` outcome leaves it untouched, so the next run
@@ -209,15 +210,13 @@ the file will sit untracked-but-visible and can get accidentally `git add -A`'d 
   red/unverified. `--dry-run` and a draft-PR skip never reach this write at all — no comment is
   posted, so no `reviewed_sha` changes either way. **One caveat: `--dry-run` still bootstraps the
   file itself; a draft-PR skip does not.**
-  `pantheon.state.load_state_or_raise` bootstraps `.review-gate-state.json` to `{}` on its first
+  `pantheon.state.load_state_or_raise` bootstraps the state file to `{}` on its first
   call if the file doesn't already exist yet, and `pantheon.cli`'s only call site for it is
   reached *after* the draft-PR check returns early — so a `--dry-run` against a target repo that
   has never run `pantheon gate` before still reaches that call and leaves a fresh, empty
-  `.review-gate-state.json` in the working tree even though it records nothing about the PR, while
-  a draft-PR run returns before that call is ever made and creates no file at all. Not a mutation
-  most workflows will notice (an empty JSON object) — but a real one, and NOT git-ignored unless
-  you're on the Way-A (`install.sh`) path (see the caveat above this list). "No state written" for
-  `--dry-run` means "no PR gets marked reviewed," not "the working tree is untouched."
+  state file in the git folder even though it records nothing about the PR, while
+  a draft-PR run returns before that call is ever made and creates no file at all. The working tree
+  is untouched either way.
 
 ## Exit codes + reading a verdict comment
 
@@ -226,6 +225,9 @@ the file will sit untracked-but-visible and can get accidentally `git add -A`'d 
 | `0` | Overall signal is green or yellow — usable as a CI/script gate on its own, independent of reading the posted comment. Also the draft-PR case (exit 0, nothing posted, nothing reviewed), `--dry-run`, and the "already reviewed at this SHA" no-op. |
 | `1` | Overall signal is red or unverified, **or** any fail-closed abort: bad PR/branch state, a `gh`/`git` failure, an invalid *value* for a known flag (`--execution bogus`, `--provider bogus` — validated after argparse, before any provider call), or `gh pr comment` failing after the verdict was computed (verdict computed but NOT posted, state not updated — see stderr). |
 | `2` | Usage error from argparse itself — an unknown flag or a missing required argument, caught before any git/gh call. |
+
+A shallow clone can lack the commit that the change branched off from. `pantheon` then stops with exit code 1,
+because git can't work out what changed. Run `git fetch --unshallow` and start it again.
 
 The posted comment is one bold signal line (🟢 clean pass / 🟡 review notes / 🟠 NOT GATED,
 fail-closed / 🔴 blocked — worst-wins across agents), a verdict table (one row per agent — a
@@ -293,7 +295,7 @@ prompt assembly per agent — right up to the point of calling a provider. Print
 to stderr (provider, model, prompt path) and the comment it *would* post to stdout. Zero tokens,
 zero risk to
 the PR (nothing posted, no PR ever recorded as reviewed) — though it does bootstrap an empty
-`.review-gate-state.json` if one doesn't exist yet, see [the state/follow-up
+state file in the repo's git folder if one doesn't exist yet, see [the state/follow-up
 model](#the-state--follow-up-model)'s caveat. Full walkthrough:
 [SETUP.md](SETUP.md#first-run--the-demo).
 
@@ -318,7 +320,7 @@ posts to the PR; exit code reflects the overall signal (see above).
 pantheon gate --pr 42
 ```
 
-Same command — follow-up mode is automatic, keyed off `.review-gate-state.json`. If PR #42's
+Same command — follow-up mode is automatic, keyed off the state file. If PR #42's
 head has moved since the last recorded `reviewed_sha`, this run reviews only the incremental
 diff (or the full diff again, loudly, if the head was force-pushed past the recorded SHA — see [The
 state/follow-up

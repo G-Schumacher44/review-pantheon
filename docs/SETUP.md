@@ -60,10 +60,10 @@ from the PR's base branch. Add
 `--claude --cursor --codex --gemini` to also generate in-editor/in-CLI entries that run `pantheon` — for Claude
 Code that's all five personas, the four canonical skills (`gate`, `counsel`, `spec-driven`,
 `design-contract` — `.claude/skills/<name>/SKILL.md`), and `/counsel` + `/gate` commands; other
-tools get their own best-effort per-tool entries (see DESIGN.md). They need the `pantheon` CLI, 0.5.2
+tools get their own best-effort per-tool entries (see DESIGN.md). They need the `pantheon` CLI, 0.5.3
 or newer. Idempotent — see
 `install.sh`'s own header comment and the README's [Quick start](../README.md#quick-start).
-A re-run refreshes the generated workflow, and the agent, skill and command files that 0.5.1 or earlier
+A re-run refreshes the generated workflow, and the agent, skill and command files that an earlier release
 installed for `--claude`, `--cursor`, `--codex` or `--gemini`, unless you edited them. It never overwrites
 any other file that differs from the shipped one. It lists those, so delete them and re-run to get the
 new versions.
@@ -277,7 +277,7 @@ repo.)
    regexes the live path uses (unsafe metadata still fails closed here, not just live).
 2. Runs `gh pr view` for real — real title, real head/base refs, real draft status.
 3. Fetches the real base and head refs (`refs/pull/<n>/head`) and computes the real diff range.
-4. Detects docs-only diffs and follow-up-mode state (`.review-gate-state.json`) exactly as a
+4. Detects docs-only diffs and follow-up-mode state (`review-gate-state.json` in the git folder) exactly as a
    live run would.
 5. Builds the real prompt file per agent — persona body + the generated context block (diff
    range, base branch, house-rules file, output-contract reminder) — and writes it to a temp dir.
@@ -287,13 +287,14 @@ repo.)
    `DRY_RUN`), and the full-findings block — to stdout, never to GitHub.
 
 Zero tokens spent (no provider is invoked), zero risk to the PR (nothing is posted, no PR is ever
-recorded as reviewed — `.review-gate-state.json`'s `reviewed_sha` entry is only written after a
+recorded as reviewed — the state file's `reviewed_sha` entry is only written after a
 successful `gh pr comment` **and** only when the overall result is green or yellow; an unverified
 or red result leaves it untouched, so the next run retries from the last SUCCESSFULLY reviewed SHA
 — the full PR only if there was never one — instead of quietly treating a failed run as reviewed).
-One caveat: `pantheon gate` bootstraps `.review-gate-state.json` to `{}` on first run if the file
+One caveat: `pantheon gate` bootstraps `review-gate-state.json` to `{}` on first run if the file
 doesn't exist yet, unconditionally, before the `--dry-run` check — so a dry run against a repo
-that's never run `pantheon gate` before does leave a fresh, empty state file in the working tree.
+that's never run `pantheon gate` before does leave a fresh, empty state file in its git folder. The
+working tree is untouched.
 Full detail: [CLI.md](CLI.md#the-state--follow-up-model).
 
 ## First live run
@@ -442,8 +443,8 @@ Follow-up review: a prior pass at <sha> exists but it is not an ancestor of the 
 (force-push, rebase, or history rewrite). Reviewing the full PR diff again.
 ```
 
-This is expected after any force-push — not a bug, and not something you need to clear
-`.review-gate-state.json` for.
+This is expected after any force-push — not a bug, and not something you need to clear the
+state file for.
 
 </details>
 
