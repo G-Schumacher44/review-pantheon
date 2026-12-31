@@ -217,6 +217,7 @@ def test_old_lines_in_gate_conf(repo, run) -> None:
     repo.change({"calc.py": "x = 1\n"})
     code, _, err = run("gate", "--branch", "main", "--dry-run")
     assert code == 0 and "execution=trusted has no effect" in err
+    assert "base_branch=x has no effect since 0.6.0. This compares with origin/main" in err
     repo.git("checkout", "-q", "main")
     repo.base({"gate.conf": "provider=codex\n"})
     repo.git("checkout", "-q", "feat")

@@ -452,3 +452,11 @@ def test_a_comment_too_long_for_github_is_cut_and_says_so(repo, claude) -> None:
     shorter = review.comment(change, result, limit=10_000)
     assert len(shorter) <= 10_000 and "Cut here: too long for a comment" in shorter
     assert "Review notes" in shorter.splitlines()[0]
+
+
+def test_a_comment_with_no_line_break_to_cut_at_is_cut_all_the_same(repo, claude, monkeypatch) -> None:
+    repo.change({"calc.py": "x = 1\n"})
+    result = go(repo, claude)
+    monkeypatch.setattr(review.render, "render_comment", lambda *a, **k: "word " * 20_000)
+    short = review.comment(repo.as_change(), result, limit=10_000)
+    assert len(short) == 10_000 and "Cut here: too long for a comment" in short

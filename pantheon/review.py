@@ -123,7 +123,12 @@ def commit_id(repo: str, name: str) -> str:
     try:
         found = git.output(["rev-parse", "--verify", "--quiet", name + "^{commit}"], cwd=repo).decode().strip()
     except git.GitError as e:
-        raise ReviewError(f"commit '{name}' isn't in this repo ({e})") from e
+        hint = (
+            ". In a shallow clone, fetch the rest first (fetch-depth: 0 in actions/checkout)"
+            if _SHA.match(name)
+            else ""
+        )
+        raise ReviewError(f"commit '{name}' isn't in this repo ({e}){hint}") from e
     if not _SHA.match(found):
         raise ReviewError(f"git gave '{found}' for '{name}', which isn't a commit id")
     return found
@@ -486,5 +491,7 @@ def comment(change: Change, result: Result, limit: int = 0) -> str:
         )
     if limit and len(text) > limit:
         end = "\n\n</details>\n\n**Cut here: too long for a comment. The rest is in the log of the Review step.**\n"
-        text = text[: text.rfind("\n", 0, limit - len(end))] + end
+        room = max(limit - len(end), 0)
+        cut = text.rfind("\n", 0, room)
+        text = text[: cut if cut > 0 else room] + end
     return text

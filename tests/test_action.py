@@ -105,7 +105,7 @@ def test_a_fork_is_not_reviewed(repo, claude, act, fork) -> None:
     ("break_it", "said"),
     [
         (lambda e: e["pull_request"]["base"].update(sha="--output=x"), "no usable commit id at pull_request.base.sha"),
-        (lambda e: e["pull_request"]["head"].update(sha="1" * 40), "isn't in this repo"),
+        (lambda e: e["pull_request"]["head"].update(sha="1" * 40), "In a shallow clone, fetch the rest first"),
         (lambda e: e.clear(), "default branch"),
     ],
 )

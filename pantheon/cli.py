@@ -100,6 +100,11 @@ def load_conf(change: Change) -> dict[str, str]:
         )
     if conf.get("execution", "") not in ("", "readonly"):
         note(f"gate.conf's execution={conf['execution']} has no effect: every review is read-only since 0.6.0")
+    if conf.get("base_branch", ""):
+        note(
+            f"gate.conf's base_branch={conf['base_branch']} has no effect since 0.6.0. This compares with "
+            f"origin/{change.base_branch}. To choose the base, use `--branch <BASE>`"
+        )
     return conf
 
 
