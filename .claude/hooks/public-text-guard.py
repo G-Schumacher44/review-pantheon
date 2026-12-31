@@ -1437,17 +1437,20 @@ def drop_targets(post):
     return " ".join(targets)
 
 
-def graphql_post(post, always=False):
-    """Leave out the thread ids, and settle where a request goes that names its target by id. One request can write
-    to several repositories, so it only counts as private when every id in it is from a private one."""
+def graphql_post(post):
+    """Leave out the thread ids, and settle where a GraphQL request goes. One request can write to several
+    repositories, so it only counts as private when this folder's repository and every one it names are."""
     said = " ".join(text for _, text in post.texts)
-    target = drop_targets(post)
-    ids = list(dict.fromkeys(NODE_ID.findall(target + " " + said))) if target or always else []
-    if not ids:
-        return
+    names = [text for where, text in post.texts if where.strip("'[]").endswith("repositoryNameWithOwner")]
+    names += re.findall(r'\brepositoryNameWithOwner\s*:\s*"([\w.-]+/[\w.-]+)"', said)
+    ids = list(dict.fromkeys(NODE_ID.findall(drop_targets(post) + " " + said)))
     with ThreadPoolExecutor(5) as pool:
-        slugs = [slug or post.slug for slug in pool.map(node_slug, ids[:MAX_IDS])] + [post.slug] * (len(ids) > MAX_IDS)
-    post.slug = next((slug for slug in slugs if slug in (None, "?") or visibility(slug) != "private"), slugs[0])
+        found = [slug for slug in pool.map(node_slug, ids[:MAX_IDS]) if slug]
+    slugs = [*found, *(n for n in names if re.fullmatch(r"[\w.-]+/[\w.-]+", n)), post.slug]
+    if len(ids) > MAX_IDS:
+        slugs.append("?")
+    order = ["public", "unknown", "private"]
+    post.slug = min(slugs, key=lambda slug: order.index("unknown" if slug in (None, "?") else visibility(slug)))
 
 
 def gh_api(cmd, args, env_repo, state):
@@ -1485,7 +1488,7 @@ def gh_api(cmd, args, env_repo, state):
     if endpoint.text.lstrip("/").startswith("graphql"):
         if not any("mutation" in t for _, t in post.texts):
             return
-        graphql_post(post, always=True)
+        graphql_post(post)
     if repo_settings(post, endpoint.text):
         state.found.append(post)
 
