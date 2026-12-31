@@ -186,6 +186,7 @@ def cache_write(updates):
         pass
 
 
+STARTED, MAX_ASKING = time.monotonic(), 240     # seconds; then what isn't known yet stays unknown
 NO_ANSWER = {}      # asked in this run already, and GitHub didn't say
 
 
@@ -197,6 +198,8 @@ def visibility(slug):
     old, at = cache_read().get(key, (None, 0))
     if old and time.time() - at < TTL.get(old, 0):
         return old
+    if key not in NO_ANSWER and time.monotonic() - STARTED > MAX_ASKING:
+        NO_ANSWER[key] = "public" if old == "public" else "unknown"
     if key in NO_ANSWER:
         return NO_ANSWER[key]
     got = run(["gh", "api", f"repos/{slug}", "--jq", ".visibility"], timeout=8)
@@ -382,7 +385,9 @@ class State:
     def __init__(self, cwd, variables=None, level=0):
         self.cwd, self.vars, self.files = cwd, dict(variables or {}), {}
         self.home = cwd         # where the command starts
-        self.likely = None      # when cwd can't be told because it depends: the folder of the last cd
+        self.likely = []        # the other folders that the last cd can have led to
+        self.root = None        # in a script that git tracks: the folder it was started in
+        self.moved = []         # and the addresses that it changed there
         self.level, self.stack, self.staged, self.found = level, [], [], []
         self.pushed, self.before = [], None             # for popd and `cd -`
         self.exported, self.trees = set(), {}           # variables that programs see; worktrees made in this command
@@ -403,7 +408,7 @@ class State:
 UNKNOWN = object()
 OPERATORS = ";&|()\n"
 SHELLS = {"bash", "sh", "zsh", "dash", "source", "."}
-SILENT = {"cd", "export", "set", "true", ":"}
+SILENT = re.compile(r"cd [^-\s]\S*|export [A-Za-z_]\w*(?:=.*)?|set [-+][A-Za-z]*[a-np-zA-Z](?: pipefail)?|set -\w*o pipefail|true|:", re.S)
 SAFE_OUTPUT = {"date", "wc", "seq"}
 READS_ONLY = {"ls", "cat", "head", "tail", "grep", "rg", "wc", "stat", "diff", "test", "[", "[["}
 CHANGES_NOTHING = {
@@ -656,7 +661,7 @@ class Reader:
 
 def output_of(cmds, state):
     """What a command prints, when that is plain from its text; else None."""
-    while len(cmds) > 1 and cmds[0].words and cmds[0].words[0].text in SILENT and cmds[1].source is None:
+    while len(cmds) > 1 and cmds[0].words and SILENT.fullmatch(said_by(cmds[0])) and cmds[1].source is None:
         cmds = cmds[1:]
     if any(b.source is not a for a, b in zip(cmds, cmds[1:])):         # several commands: not one pipeline
         return None
@@ -961,15 +966,14 @@ def act(cmd, words, local, state):
     name, args = os.path.basename(words[0].text), words[1:]
     if any(MOVING_ENV.fullmatch(k) for k in state.vars):
         state.run["moves"].append(("*", "?"))
-    if state.likely and name not in ("cd", "pushd", "popd"):        # it runs in one folder or another: read it for both
-        here, state.cwd, state.likely = state.likely, state.likely, None
-        act(cmd, words, local, state)
-        state.cwd, state.likely = None, None
-        act(cmd, words, local, state)
-        state.likely = here
+    if state.likely and name not in ("cd", "pushd", "popd"):        # it runs in one of several folders: read it for each
+        here, others, state.likely = state.cwd, state.likely, []
+        for state.cwd in [*others, here]:
+            act(cmd, words, local, state)
+        state.cwd, state.likely = here, others
         return
     if name == "popd":
-        state.cwd, state.likely = state.pushed.pop() if state.pushed else state.cwd, None
+        state.cwd, state.likely = state.pushed.pop() if state.pushed else state.cwd, []
     elif name in ("cd", "pushd"):
         change_folder(name, args, cmd.maybe, state)
     elif name == "git":
@@ -995,24 +999,25 @@ def act(cmd, words, local, state):
 
 
 def change_folder(name, args, maybe, state):
-    old, target, new = state.cwd, args[-1] if args else None, None
+    old, target, new = state.cwd, args[-1] if args else None, []
     if name == "pushd":
         state.pushed.append(old)
     if not target:
         return
     if target.text == "-":
-        new = state.cwd = state.before
+        state.cwd = state.before
     elif target.unknown:
         state.cwd = None
     else:
-        start = old or state.likely
+        start = old or next(iter(state.likely), None)
         paths = [os.path.normpath(os.path.join(start or "/", os.path.expanduser(t))) for t in several(target.text, start)]
         folders = [p if os.path.isdir(p) else state.trees.get(p) for p in paths]
-        new = next((f for f in reversed(folders) if f), None)
+        new = [f for f in reversed(folders) if f]
         state.cwd = one_of(folders) if old or os.path.isabs(os.path.expanduser(target.text)) or not state.likely else None
     if maybe or state.open:
         state.cwd = one_of([old, state.cwd])
-    state.likely = new if state.cwd is None else None
+        new += [old] if old and state.cwd and git(old, "rev-parse", "--git-dir") else []
+    state.likely = [f for k, f in enumerate(new) if f != state.cwd and top_of(f) not in {top_of(g) for g in [state.cwd, *new[:k]] if g}]
     state.before = old
 
 
@@ -1071,7 +1076,7 @@ def read_command(text, state):
     terms = load_terms(home if default_slug(home) == slug else None)
     for n, t in enumerate(said):
         for f in scan(without_places(t, home, n == 0), terms, "the command"):
-            if f.kind != PATH and not f.match.startswith("PRRT_"):
+            if f.kind != PATH and not is_thread(f.match):
                 post = Post("a command that posts to GitHub", slug, home)
                 post.tangled = (f"it holds {f.kind}: {f.match[:60]}, and it has {shape}, so where that ends up can't be checked. "
                                 "Give the public place a command of its own, with clean text. When all of it is for a private "
@@ -1230,7 +1235,7 @@ def nested(text, state, arguments=(), tool=False):
     inner.files, inner.run, inner.staged = state.files, state.run, state.staged
     inner.exported, inner.trees = set(state.exported), state.trees
     if tool:                                                        # it can add remotes to a test repository of its own
-        inner.run = dict(state.run, named=[], said=[], moves=list(state.run["moves"]))
+        inner.run, inner.root = dict(state.run, named=[], said=[], moves=list(state.run["moves"])), state.cwd
     else:
         state.run["named"] += named(text)
         state.run["said"].append(text)
@@ -1243,6 +1248,7 @@ def nested(text, state, arguments=(), tool=False):
         inner.found.append(post)
     if tool:
         state.run.update({k: v for k, v in inner.run.items() if k in ("changed", "unseen")})
+        state.run["moves"] += inner.moved
     for post in inner.found:
         post.nested, post.tool = True, tool
     state.found += inner.found
@@ -1335,7 +1341,7 @@ def git_command(cmd, args, state):
         if t == "-C" and i + 1 < len(args):
             paths = [os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(t))) for t in several(args[i + 1].text, cwd)]
             cwd = None if args[i + 1].unknown else one_of([p if os.path.isdir(p) else state.trees.get(p) for p in paths])
-            if cwd is None and len(paths) > 1:                      # a loop over folders: the same for each
+            if len({top_of(p) for p in paths}) > 1:                 # a loop over folders: the same for each
                 for path in paths:
                     each = Word()
                     each.text = path
@@ -1399,10 +1405,11 @@ def git_command(cmd, args, state):
         git_message(cmd, sub, args, cwd, state)
     elif sub == "push":
         git_push(args, cwd, state, once)
-    elif sub == "remote":
-        git_remote(args, state)
-    elif sub == "config":
-        git_config(args, state)
+    elif sub in ("remote", "config"):
+        known = len(state.run["moves"])
+        (git_remote if sub == "remote" else git_config)(args, state)
+        if state.root and cwd and top_of(cwd) == top_of(state.root):
+            state.moved += state.run["moves"][known:]
 
 
 def new_address(w):
@@ -2132,6 +2139,7 @@ def tool_posts(tool, given, cwd):
     """A connector call: one that carries a shell command, or one that writes to a GitHub repository."""
     given_folders = (os.path.join(cwd, given[k]) for k in FOLDERS if isinstance(given.get(k), str) and given[k])
     folder = next(filter(os.path.isdir, given_folders), cwd)
+    carried = []
     for key in ("command", "cmd", "script", "commands", "argv", "input", "code"):
         text = given.get(key)
         if isinstance(text, list) and all(isinstance(t, str) for t in text):
@@ -2139,12 +2147,13 @@ def tool_posts(tool, given, cwd):
         if isinstance(text, str) and (key in ("command", "cmd", "script") or PUBLISHES.search(text)):
             state = State(folder)
             read_command(text, state)
-            if state.found or key in ("command", "cmd", "script"):
+            if key in ("command", "cmd", "script"):
                 return state.found
+            carried += state.found                                  # its other fields are read too
     action = tool.rsplit("__", 1)[-1]
     if READ_ONLY.search(action) and not WRITES.search(action) and not any(
             re.match(r"\s*mutation\b[^{(]*[{(]", v) for _, v in json_strings(given)):
-        return []
+        return carried
     owner, repo = given.get("owner"), next((given[k] for k in REPO_KEYS if given.get(k)), None)
     if isinstance(repo, str) and (owner or "/" in repo):
         slug = repo if "/" in repo else f"{owner}/{repo}"
@@ -2153,17 +2162,17 @@ def tool_posts(tool, given, cwd):
             state = State(folder)
             where = [str(given.get("remote") or "origin"), str(given["branch"])] if given.get("branch") else [str(given.get("remote") or "")]
             Reader(" ".join(["git push", *(shlex.quote(w) for w in where if w)]), state).read()
-            return state.found
+            return carried + state.found
         slug = "?" if re.search("github", tool, re.I) else default_slug(folder)
     else:
-        return []
+        return carried
     post = Post(action, slug, cwd)
     for key, value in json_strings(given):
         if key not in ("owner", "sha", *REPO_KEYS, *FOLDERS[:-1]):
             post.add(f"'{key}'", value)
     request = Request(post)
     if len(request.queries) == 1 and "{" in request.bare and "mutation" not in request.bare:
-        return []
+        return carried
     if slug == "?":                                                 # only an id can say where this goes
         post.slug = most_public(request.places())
     else:
@@ -2173,8 +2182,8 @@ def tool_posts(tool, given, cwd):
         if not isinstance(repo, str) and "create" in action.lower():
             post.slug = NEW_REPO
         post.settings = given
-        return [post] if repo_settings(post, "" if post.slug == NEW_REPO else f"repos/{slug}") else []
-    return [post]
+        return carried + [post] if repo_settings(post, "" if post.slug == NEW_REPO else f"repos/{slug}") else carried
+    return carried + [post]
 
 
 # ── deciding ────────────────────────────────────────────────────────────────────────────────────
@@ -2196,6 +2205,10 @@ def added_lines(cwd, args):
     for k, chunk in enumerate((out or "").split("\0")):
         if k % 2:                                                   # between two NULs: a message
             head, _, body = chunk.partition("\n")
+            people = re.match(r"[^\n]* <[^\n]*>\n[^\n]* <[^\n]*>\n", body)
+            if people:
+                messages.append((f"the author of {head} (`git commit --amend --reset-author` changes it)", people.group(0)))
+                body = body[people.end():]
             messages.append((f"the message of {head}", body))
             continue
         for line in chunk.split("\n"):

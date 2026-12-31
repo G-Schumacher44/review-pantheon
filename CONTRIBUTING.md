@@ -76,7 +76,10 @@ Without `gh`, it looks up the repositories cloned beside this one and says that 
 
 It also stops text that it can't read before the command runs, like a PR body that another command
 builds. Write the text to a file first, or run the two steps as separate commands.
-For text that a script builds, it only warns.
+When a command has loops, brackets, variables or a script in it, the whole command has to be free
+of private details. Run the step that posts as a command of its own. The name and email on a commit
+count too.
+For text that a script tracked in the repo builds, it only warns.
 
 To let through text that is fine here, add that exact text on its own line in `.public-text-allow`
 at the root of the repo. The files in `.claude/` are copies. The maintainer keeps and tests the
