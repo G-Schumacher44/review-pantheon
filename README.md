@@ -15,7 +15,7 @@
 - A pass with no fail-closed rule turns a missing or malformed verdict into a quiet green — the
   one failure mode worse than an honest red.
 
-A portable review gate — a GitHub Action plus a provider-agnostic CLI — that splits "does the
+A portable review gate — a GitHub Action plus a CLI, run by Claude Code — that splits "does the
 diff look right" from "did the PR actually do what it claims" into two independent agents
 (Artemis, Apollo), backed by three advisory philosopher agents for the planning stage before
 anything is built. Built for teams where a written spec is the contract, not a suggestion read
@@ -32,8 +32,10 @@ down, not a generic checklist. The verdict is [fail-closed](#how-the-gate-stays-
 review-quality promise. And it's bring-your-own Claude subscription (`claude_code_oauth_token`),
 not a per-seat SaaS.
 
-**Stability.** Within v1, the action's input names, `gate.conf` keys, and CLI flags are a stable
-contract — renames only ride a major version bump, with a deprecation note.
+**Stability.** Within `v1`, the action's input names stay as they are. CLI flags and `gate.conf` keys can
+still change between 0.x releases, and one that goes says what to use instead.
+[Upgrading to 0.6.0](https://github.com/G-Schumacher44/review-pantheon/blob/dev/docs/SETUP.md#upgrading-to-060)
+lists what this release changes.
 
 ## Quick start
 
@@ -89,15 +91,14 @@ pipx install review-pantheon            # or: pip install review-pantheon
 brew install g-schumacher44/tap/review-pantheon
 ```
 
-Want to try it first with zero tokens spent? From any install (or a local
-checkout in a venv, `pip install -e .`):
+Want to try it first with zero tokens spent? On a branch with work of its own:
 
 ```bash
-pantheon gate --pr <number> --dry-run
+pantheon gate --branch --dry-run
 ```
 
-runs the real thing — real diff, real prompts — right up to calling a provider, then prints
-exactly what it *would* post. `pantheon` is the CLI (docs/CLI.md). Prefer a vendored install, or
+does everything up to calling a model — real diff, real prompts — and prints the shape of the verdict. Drop
+`--dry-run` for a real review before you open the PR. `pantheon` is the CLI (docs/CLI.md). Prefer a vendored install, or
 the CLI only? Full walkthrough for every path: [docs/SETUP.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/docs/SETUP.md).
 
 ### The other half — counsel before you build
@@ -112,7 +113,7 @@ pantheon counsel --branch
 ```
 
 Prints each agent's verdict to stdout and posts nothing — no PR required, no comment left
-anywhere. One prerequisite the Action path below doesn't have: this local CLI lane invokes the
+anywhere. One prerequisite the Action path below doesn't have: the CLI runs the
 [Claude Code CLI](https://claude.com/claude-code), so `claude` must be installed and
 authenticated on your machine (the same login you minted the Actions token from — that secret
 lives in GitHub and doesn't reach a local shell). Setup detail:
@@ -120,8 +121,7 @@ lives in GitHub and doesn't reach a local shell). Setup detail:
 every flag: [docs/CLI.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/docs/CLI.md).
 
 **Via the Action.** Same three counsel agents, reachable through the same install as the gate
-above — no local `claude` CLI needed, since the Action invokes `anthropics/claude-code-action`
-the same way the gate does. Add `mode: counsel` to the Action step and it posts one advisory
+above — no local `claude` needed, since the Action installs its own. Add `mode: counsel` to the Action step and it posts one advisory
 comment instead of enforcing. A counsel verdict never fails the check; a missing secret or a
 trigger that isn't allowed still does. Counsel mode needs v0.4.0 or later, so a workflow pinned to
 an older SHA has to be re-pinned first:
@@ -141,38 +141,22 @@ Whole install: [examples/review-counsel.yml](https://github.com/G-Schumacher44/r
 
 Before you hand it a token, here's what you're wiring in:
 
-- **What it sends to the reviewer:** your PR's diff (`git diff <base>...<head>`), its title and,
-  for Apollo, its description and the paths of the repo's specs; plus two kinds of
-  review input — the bundled personas and verdict decider ship *inside the action itself*
-  (`github.action_path`), so their revision is fixed by the ref your workflow calls — `@v1` in the
-  Quick start is a moving major tag; call a release tag or full commit SHA instead to freeze them;
-  your repo's own `REVIEW_RULES.md`, `DESIGN.md`, and any custom personas (`personas_path`) are
-  optional and, when present, read base-pinned from your PR's base commit. It does not read or need
-  your other secrets.
-- **What it could reach:** at the default setting, the reviewer's `Read`/`Grep`/`Glob` tools can open any
-  file in the checkout except its `.git` folder. With `execution: trusted` they can open anything
-  the runner process can, the job's GitHub token included ([SECURITY.md → Execution
-  tiers](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#execution-tiers)).
-  The list above is what a review *uses*; this line is the honest ceiling on what it *could* read.
-- **What it posts:** one PR comment per run, the combined verdict. The job's token could do more on
-  pull requests if a run were compromised (edit, close, label, review), but it can't push code, cut
-  releases or change settings.
+- **What a reviewer can do:** read. It gets four tools that answer from the commits of your PR and its base,
+  and nothing else: no shell, no file access on the runner, no network, no GitHub token. Each run is checked
+  for that as it starts, and no setting changes it.
+- **What it reads:** the diff, the PR's title and commit messages, for Apollo its description, and any file in
+  those commits. Your `REVIEW_RULES.md`, spec and custom personas come from the base branch, so a PR can't
+  rewrite the rules it's judged by. All of it goes to Claude, through your own account.
+- **What it posts:** one PR comment per run. That's a separate step, which has the GitHub token and calls no
+  model.
 - **The permissions ceiling** is the `permissions:` block in the Quick start YAML above:
-  `contents: read` and `pull-requests: write`, nothing more. GitHub enforces whatever the calling
-  workflow grants, so keep that block as shown — widening it widens a compromised run's reach
-  ([SECURITY.md → Blast radius](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#blast-radius)).
-- **The inner reviewer is SHA-pinned.** Inside the action, `anthropics/claude-code-action` is
-  pinned to a full commit SHA, not a floating tag (this pin covers the reviewer engine — the outer
-  ref your workflow calls is governed by the bullet above). Verify the pin yourself before
-  adopting — resolve the pinned version's tag to its commit and confirm it matches `action.yml`:
-
-  ```bash
-  gh api repos/anthropics/claude-code-action/commits/v1.0.298 --jq .sha
-  # → bbf0250c9672175517039bce8e01e0ec1dfc7b23   (must equal the SHA action.yml pins)
-  ```
-
-Reviewing untrusted content runs read-only by default; the full model and its honest limits are in
-[SECURITY.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md).
+  `contents: read` and `pull-requests: write`, nothing more. Keep it as shown
+  ([SECURITY.md → What the action's job can do](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#what-the-actions-job-can-do)).
+- **What it installs:** one pinned version of Claude Code, from the npm registry, checked against a hash in
+  this repo. `@v1` in the Quick start moves with each release. To freeze everything, use a full commit SHA.
+- **What it can't promise:** that a reviewer is never talked into a wrong answer. A person still decides.
+  [SECURITY.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#what-isnt-covered) lists
+  the limits.
 
 ## The panel
 
