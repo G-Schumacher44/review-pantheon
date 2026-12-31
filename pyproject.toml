@@ -15,8 +15,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "review-pantheon"  # PyPI dist name ("pantheon" is taken upstream); import package + console command stay `pantheon`
-version = "0.5.3"
-description = "review-pantheon's Python CLI"
+version = "0.6.0"
+description = "AI review of a branch before it becomes a pull request"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
@@ -44,18 +44,6 @@ Issues = "https://github.com/G-Schumacher44/review-pantheon/issues"
 
 [project.scripts]
 pantheon = "pantheon.cli:main"
-# The readonly execution tier's own Bash-tool entry point (`pantheon.cli`'s `_WRAPPER_INVOCATION`/
-# `pantheon.providers`' `_FALLBACK_WRAPPER_CMD` resolve THIS installed script's own absolute path,
-# not a bare `python -m pantheon.execution wrapper` invocation — a Codex review finding on this
-# port's own PR: `python -m <module>` prepends the CURRENT WORKING DIRECTORY to sys.path, so
-# run from the target repo's own (potentially hostile) checkout, a
-# PR-committed `pantheon/execution.py` would get imported instead of the real one. A console-
-# script entry point doesn't have this problem — its own generated launcher's `sys.path[0]` is
-# the SCRIPT'S OWN directory (this package's install location), never the caller's cwd, verified
-# live against a hostile-checkout repro — so this closes the shadow vector without the collateral
-# damage an earlier `-I` (isolated mode) fix caused (a follow-up finding: `-I` also disables
-# user-site-packages, breaking a `pip install --user` deployment).
-pantheon-git-readonly = "pantheon.execution:main"
 
 # Explicit (not `packages.find`) — this package needs a second, non-`pantheon*`-named package
 # folded in (see the package-dir remap below), and a hand-listed two-entry list is simpler and
@@ -64,20 +52,9 @@ pantheon-git-readonly = "pantheon.execution:main"
 [tool.setuptools]
 packages = ["pantheon", "pantheon.agents"]
 
-# Personas as installed package data — a Codex review finding on this port's own PR: a real,
-# non-editable `pip`/`pipx` install of this package carried NO persona files at all before this
-# fix (pyproject.toml packaged only `pantheon*`, but `pantheon.cli._agents_dir()` looked for
-# `agents/` as a SIBLING of pantheon/'s own installed location — true for a dev checkout, never
-# for a real site-packages install). `agents/` stays the single canonical source at the repo
-# root (DESIGN.md rule 4 — install.sh, bootstrap.sh, and action.yml all still read it there
-# directly, unaffected by this mapping); this entry
-# additionally packages it AS `pantheon/agents/*.md` in the wheel, via a package-dir remap
-# (`"pantheon.agents" = "agents"`) rather than physically relocating the source directory.
-# `agents/__init__.py` (an empty marker, invisible to every non-Python consumer's `*.md` globs)
-# is what makes setuptools treat it as a real package for this mapping to apply to.
-# `pantheon.cli._agents_dir()` resolves it via `importlib.resources`, falling back to the
-# dev-checkout sibling-directory layout when this package data isn't present (a raw checkout run
-# via `PYTHONPATH`, or an install that predates this fix).
+# Personas as installed package data. `agents/` at the repo root stays the one source (DESIGN.md rule 4), and
+# this packages it as `pantheon/agents/*.md`. `agents/__init__.py` is what makes setuptools treat it as a
+# package. `pantheon.review.personas_dir()` finds it, or the sibling folder in a checkout.
 [tool.setuptools.package-dir]
 "pantheon.agents" = "agents"
 
