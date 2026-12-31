@@ -516,13 +516,23 @@ def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str
     return [subcommand, *flags, *positionals]
 
 
+def _end_of_revisions(built: Sequence[str], cwd: str | None) -> list[str]:
+    """The wrapper's own ``--`` for a ``show`` or ``log`` that names revisions only (``<commit>:<path>``
+    is one, there or not). With a plain path among them, git has to tell the two apart itself."""
+    if built[0] not in ("show", "log"):
+        return []
+    names = [arg for arg in built[1:] if not arg.startswith("-")]
+    found = (":" in n or run_git(["rev-parse", "--quiet", "--revs-only", n], cwd=cwd).stdout.strip() for n in names)
+    return ["--"] if all(found) else []
+
+
 def run_readonly_wrapper(argv: Sequence[str], cwd: str | None = None) -> subprocess.CompletedProcess:
     """The persona-facing entry point — the Python equivalent of the retired bash CLI's whole
     ``pantheon-git-readonly.sh "$@"`` body (removed in #29). Validates argv, then runs the real
     git call through the same hardened core basepin.py uses.
     """
     built = build_readonly_argv(argv, cwd=cwd)
-    return run_git(built, cwd=cwd)
+    return run_git([*built, *_end_of_revisions(built, cwd)], cwd=cwd)
 
 
 # ---------------------------------------------------------------------------------------------

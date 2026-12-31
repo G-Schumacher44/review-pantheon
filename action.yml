@@ -423,7 +423,8 @@ runs:
           echo "::error::review-pantheon: could not resolve this repository's default branch — github.event.repository.default_branch was empty, refs/remotes/origin/HEAD is unset, and 'git remote show origin' returned nothing. Counsel mode's workflow_dispatch lane needs a base to diff against; refusing to guess one."
           exit 1
         fi
-        BASE_SHA="$(git merge-base "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")"
+        # Two of them don't pass for one SHA, so the check below stops.
+        BASE_SHA="$(git merge-base --all "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")"
         POLICY_SHA="$(git rev-parse "origin/${DEFAULT_BRANCH}")"
         SHA_RE='^[0-9a-f]{7,40}$'
         if ! [[ "$HEAD_SHA" =~ $SHA_RE ]]; then
@@ -431,7 +432,7 @@ runs:
           exit 1
         fi
         if ! [[ "$BASE_SHA" =~ $SHA_RE ]]; then
-          echo "::error::review-pantheon: unsafe resolved base SHA '$BASE_SHA' — refusing to use it in any git command."
+          echo "::error::review-pantheon: the merge base resolved to '${BASE_SHA//$'\n'/ }', not one commit SHA — refusing to use it in any git command. If it names several, merge the default branch into this one."
           exit 1
         fi
         if ! [[ "$POLICY_SHA" =~ $SHA_RE ]]; then
@@ -568,7 +569,7 @@ runs:
             case "$persona_rc" in
               0) any_persona_resolved=true ;;
               1)
-                echo "::error::review-pantheon: refused to resolve persona '$persona_name' under personas_path '$PERSONAS_PATH' at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, or a chain exceeding the depth bound)."
+                echo "::error::review-pantheon: refused to resolve persona '$persona_name' under personas_path '$PERSONAS_PATH' at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, a chain exceeding the depth bound, or a file git can't read)."
                 exit 1
                 ;;
               *) rm -f "$PERSONAS_DIR/${persona_name}.md" ;;
@@ -616,7 +617,7 @@ runs:
           0) echo "rules_present=true" >> "$GITHUB_OUTPUT" ;;
           2) : > "$RULES_CONTENT_FILE"; echo "rules_present=false" >> "$GITHUB_OUTPUT" ;;
           *)
-            echo "::error::review-pantheon: refused to resolve $RULES_FILE at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, or a chain exceeding the depth bound)."
+            echo "::error::review-pantheon: refused to resolve $RULES_FILE at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, a chain exceeding the depth bound, or a file git can't read)."
             exit 1
             ;;
         esac
@@ -635,7 +636,7 @@ runs:
           0) echo "spec_present=true" >> "$GITHUB_OUTPUT" ;;
           2) : > "$SPEC_CONTENT_FILE"; echo "spec_present=false" >> "$GITHUB_OUTPUT" ;;
           *)
-            echo "::error::review-pantheon: refused to resolve $SPEC_FILE at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, or a chain exceeding the depth bound)."
+            echo "::error::review-pantheon: refused to resolve $SPEC_FILE at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, a chain exceeding the depth bound, or a file git can't read)."
             exit 1
             ;;
         esac
@@ -757,6 +758,12 @@ runs:
       run: |
         set -euo pipefail
         docs_only=true
+        # The same check as pantheon/cli.py's _merge_base.
+        bases="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" | wc -l)" || true
+        if [ "$bases" -ne 1 ]; then
+          echo "::error::review-pantheon: this pull request has $((bases)) merge bases with its base branch, and a review needs exactly one. Merge the base branch into it. If the checkout step is shallow, set fetch-depth: 0."
+          exit 1
+        fi
         # --no-renames lists both sides of a move, so docs-only means every path involved is docs.
         changed="$(git diff --no-renames --ignore-submodules=none --name-only "${BASE_SHA}...${HEAD_SHA}")"
         if [ -z "$changed" ]; then

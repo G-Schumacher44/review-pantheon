@@ -90,7 +90,9 @@ def find_specs(
     touched = sorted(f for f in changed if looks_like_spec(f) or f == governing)
     paths = dict.fromkeys(_named_in(pr_text, base_files | edited) + touched)
     specs = [ChangeSpec(p, agreed=p in base_files and p != governing, proposed=p in edited) for p in paths]
-    return [s for s in specs if s.agreed or s.proposed]
+    # render() cuts a long list, so what the change edits of the standards comes first, then the agreed.
+    specs = [s for s in specs if s.agreed or s.proposed]
+    return sorted(specs, key=lambda s: (s.path != governing and not (s.agreed and s.proposed), not s.agreed))
 
 
 def other_specs(listed: list[ChangeSpec], base_files: set[str], recent: list[str], governing: str = "") -> list[str]:
@@ -117,11 +119,11 @@ def collect(
     base_files = set(_lines(["ls-tree", "-r", "--name-only", "-z", base], repo_dir))
     head_files = set(_lines(["ls-tree", "-r", "--name-only", "-z", head], repo_dir))
     try:
-        recent = _lines(["log", "-n", "300", "--format=", "--name-only", "--no-renames", "-z", base], repo_dir)
+        recent = _lines(["log", "-n", "300", "--format=", "--name-only", "--no-renames", "-z", base, "--"], repo_dir)
     except OSError:
         recent = []  # only the order is lost
     specs = find_specs(pr_text, changed, base_files, head_files, governing)
-    return specs, other_specs(specs, base_files, recent, governing)
+    return specs, other_specs(specs[:MAX_SPECS], base_files, recent, governing)
 
 
 def _printable(path: str) -> str:

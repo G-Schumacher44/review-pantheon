@@ -246,7 +246,9 @@ def load_state_or_raise(state_file: str) -> dict:
     return parsed
 
 
-def reviewed_sha_for(state: dict, pr_number: str, agents: list[str] | None = None) -> str | None:
+def reviewed_sha_for(
+    state: dict, pr_number: str, agents: list[str] | None = None, measured_from: str | None = None
+) -> str | None:
     """``.[$pr].reviewed_sha // empty`` — mirrors the retired bash CLI's ``review-gate`` script's
     ``SEEN_SHA="$(jq -r --arg pr "$PR_NUMBER" '.[$pr].reviewed_sha // empty' "$STATE_FILE")"``
     exactly: a missing PR entry, an entry that isn't an object, a missing ``reviewed_sha`` key, or
@@ -260,7 +262,10 @@ def reviewed_sha_for(state: dict, pr_number: str, agents: list[str] | None = Non
     in the recorded pass. A counsel run or an ``--agents`` subset must not make a later gate run
     skip, or narrow its diff to, commits its own agents never saw. An entry that doesn't say who
     reviewed it reads as "not reviewed", which costs one full review. So does one whose SHA isn't a
-    full commit id."""
+    full commit id.
+
+    With ``measured_from`` (the base branch and the merge base), the SHA only counts while both are the
+    same. New commits alone don't show what a merge from the base branch, or a new one, changes."""
     entry = state.get(str(pr_number))
     if not isinstance(entry, dict):
         return None
@@ -268,6 +273,8 @@ def reviewed_sha_for(state: dict, pr_number: str, agents: list[str] | None = Non
         recorded = entry.get("agents")
         if not isinstance(recorded, list) or any(a not in recorded for a in agents):
             return None
+    if measured_from is not None and entry.get("measured_from") != measured_from:
+        return None
     sha = entry.get("reviewed_sha")
     return sha if isinstance(sha, str) and _COMMIT_ID_RE.fullmatch(sha) else None
 
@@ -292,6 +299,7 @@ def update_state(
     state_file: str,
     workdir: str,
     agents: list[str] | None = None,
+    measured_from: str | None = None,
 ) -> bool:
     """Mirrors the retired bash CLI's ``review-gate`` script's ``update_review_gate_state()``
     exactly — including its own header comment's rationale, restated here: this write happens
@@ -467,6 +475,8 @@ def update_state(
     entry: dict = {"reviewed_sha": head_sha}
     if agents is not None:
         entry["agents"] = list(agents)
+    if measured_from is not None:
+        entry["measured_from"] = measured_from
     state[str(pr_number)] = entry
 
     # The temp file is created NEXT TO state_file (its own directory), NOT inside `workdir` — a
