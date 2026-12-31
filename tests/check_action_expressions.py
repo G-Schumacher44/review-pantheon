@@ -292,8 +292,7 @@ _READ_LOCAL_DEF = re.compile(
 
 def _step_local_definitions(block: str) -> set[str]:
     """Names this step's OWN script assigns before reading — a self-defined value needs no `env:`
-    binding, same exemption the original two-var check already made for ACTION_PATH/PERSONAS_DIR
-    (e.g. the "Resolve gate configuration" step computes `GIT_WRAPPER=...` itself), generalized to
+    binding, same exemption the original two-var check already made for ACTION_PATH/PERSONAS_DIR, generalized to
     cover every assignment shape actually used in this repo's `action.yml`: plain `VAR=`,
     `export`/`local`/`declare VAR=`, a `for VAR in` loop variable, and a `read ... VAR` target.
     """
@@ -413,8 +412,8 @@ def check_no_pull_request_target(path: Path) -> list[str]:
     that diff, which makes it the textbook setup for handing a stranger's content a live
     credential.
 
-    Crucially, every other control here — base-pinned personas and decider, the read-only git
-    wrapper, the argv allowlist, the neutral provider cwd — sits BELOW the trigger. None of them
+    Crucially, every other control here — base-pinned personas and settings, the four read-only
+    tools, the empty folder the reviewer starts in — sits BELOW the trigger. None of them
     can protect you from this choice, so none of them would fail if someone made it.
 
     It is an attractive mistake, not an obscure one: fork PRs cannot be gated (secrets are
@@ -460,7 +459,7 @@ def check_env_bindings(path: Path) -> list[str]:
 
     This is the other half of moving interpolations out of ``run:`` blocks. Move
     ``${{ github.action_path }}`` into ``env:`` but forget the binding on one step, and that step's
-    ``"$ACTION_PATH/action/lib/build_prompt.sh"`` silently becomes ``"/action/lib/build_prompt.sh"``
+    ``"$ACTION_PATH/pantheon/action.py"`` silently becomes ``"/pantheon/action.py"``
     — an absolute path at the filesystem root. `set -u` does not save you: the var is *defined* as
     empty by the runner, not unset.
 

@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 # tests/test-action-refs.sh — asserts every file action.yml (the published composite action)
 # references under `${{ github.action_path }}/...` actually exists in this repo, and that the
-# `spec_file` input (spec-aware Apollo) is declared and wired ONLY into apollo's build-prompt
-# step, not the other four agents'. All of that is things that would otherwise only surface at
-# real-workflow-run time. This is the mechanical half of that verification; CI's live self-test is
-# the other half (see DESIGN.md's "Published action" section), and it needs the token secret.
+# `spec_file` and `github_token` inputs are declared. All of that is things that would otherwise
+# only surface at real-workflow-run time. This is the mechanical half of that verification; CI's
+# live self-test is the other half (see DESIGN.md's "Published action" section), and it needs the
+# token secret.
 #
-# Retargeted by issue #36: this file used to ALSO cross-check action.yml against the vendored
-# action/review.yml (a claude-code-action SHA-pin sync check, a --bare/scrub-step regression pair
-# on both surfaces). That duplicate implementation was deleted — install.sh's Way A now generates
-# a thin caller of action.yml instead of vendoring a second copy — so the cross-surface-sync
-# checks had nothing left to compare and were removed rather than left comparing action.yml
-# against itself. What replaced them: a check that install.sh's generated thin caller pins the
-# SAME anthropics/claude-code-action-style discipline to review-pantheon itself — a full 40-char
-# commit SHA, never a moving tag.
+# It also checks that the workflow install.sh generates pins this repo to a full 40-char commit SHA,
+# never a moving tag.
 #
 # No test framework — plain bash, `bash tests/test-action-refs.sh` is the whole invocation
 # (also wired into .github/workflows/ci.yml).
@@ -89,27 +83,16 @@ while IFS= read -r rel; do
   fi
 done <<< "$refs"
 
-# The anthropics/claude-code-action pin must be a full 40-char commit SHA, never a moving tag
-# (v1, v1.0, latest, etc.) — that's the whole point of pinning; a tag reference here would
-# quietly start running whatever that tag points to next, no error, no warning.
-action_sha="$(grep -oE 'anthropics/claude-code-action@[0-9a-f]{40}' "$ACTION_YML" | head -1 | sed -E 's#.*@##')"
-
-if [[ -z "$action_sha" ]]; then
-  fail "action.yml pins anthropics/claude-code-action to a full 40-char commit SHA"
+# action.yml uses no other action today. One that it does use has to be pinned to a full commit SHA, because
+# whoever owns a tag can move it.
+if grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$ACTION_YML" | grep -qvE '@[0-9a-f]{40}([[:space:]]|$)'; then
+  fail "action.yml uses an action that isn't pinned to a full 40-char commit SHA"
 else
-  pass "action.yml pins anthropics/claude-code-action to a full commit SHA ($action_sha)"
-fi
-
-if grep -oE 'anthropics/claude-code-action@[A-Za-z0-9._-]+' "$ACTION_YML" | grep -vqE '@[0-9a-f]{40}(\s|#|$)'; then
-  fail "anthropics/claude-code-action@ reference found in action.yml that is NOT a full 40-char commit SHA"
-else
-  pass "every anthropics/claude-code-action@ reference in action.yml is a full commit SHA"
+  pass "action.yml uses no action at a moving tag"
 fi
 
 # install.sh's Way A generates a thin caller that pins THIS repo (G-Schumacher44/review-pantheon)
-# to a full commit SHA, matching the exact discipline action.yml itself applies to
-# anthropics/claude-code-action above — the whole point of issue #36's collapse was to inherit
-# one consistent provenance story, not trade a moving tag for a different moving tag.
+# to a full commit SHA, so that a moved tag can't change what an installed workflow runs.
 way_a_pin="$(grep -oE '^WAY_A_PIN_SHA="[0-9a-f]+"' "$INSTALL_SH" | grep -oE '[0-9a-f]+"$' | tr -d '"')"
 
 if [[ -z "$way_a_pin" ]]; then
@@ -129,119 +112,43 @@ else
 fi
 
 # spec-aware Apollo (review-gate: "verify delivery against the governing spec") — action.yml
-# must declare the `spec_file` input, and apollo's (only apollo's) build-prompt step must wire
-# it through to build_prompt.sh via SPEC_FILE/SPEC_PRESENT env vars.
+# must declare the `spec_file` input. That it reaches the review, and only Apollo's prompt, is
+# checked in tests/test_action.py and tests/test_review.py.
 if grep -qE '^  spec_file:' "$ACTION_YML"; then
   pass "action.yml declares a spec_file input"
 else
   fail "action.yml is missing a spec_file input"
 fi
 
-# Isolate apollo's "Build prompt (apollo)" step body (up to the next "- name:") and check it
-# references SPEC_FILE/SPEC_PRESENT — scoped to that one step so a false pass can't come from a
-# match anywhere else in the file (e.g. the resolve step, which computes but doesn't consume
-# them the same way).
-apollo_build_step="$(awk '
-  /- name: Build prompt \(apollo\)/ { grab=1 }
-  grab && /- name:/ && !/Build prompt \(apollo\)/ { exit }
-  grab { print }
-' "$ACTION_YML")"
-
-if [[ -n "$apollo_build_step" ]] && grep -q 'SPEC_FILE:' <<<"$apollo_build_step" && grep -q 'SPEC_PRESENT:' <<<"$apollo_build_step"; then
-  pass "action.yml's apollo build-prompt step references SPEC_FILE and SPEC_PRESENT"
-else
-  fail "action.yml's apollo build-prompt step does NOT reference SPEC_FILE/SPEC_PRESENT"
-fi
-
-# The non-apollo build-prompt steps must NOT set SPEC_FILE/SPEC_PRESENT — this feature is
-# apollo-only by design (DESIGN.md, this feature's own rationale).
-for other_agent in artemis socrates diogenes plato; do
-  other_build_step="$(awk -v agent="$other_agent" '
-    $0 ~ ("- name: Build prompt \\(" agent "\\)") { grab=1 }
-    grab && /- name:/ && $0 !~ ("Build prompt \\(" agent "\\)") { exit }
-    grab { print }
-  ' "$ACTION_YML")"
-  if [[ -n "$other_build_step" ]] && ! grep -q 'SPEC_FILE:' <<<"$other_build_step" && ! grep -q 'SPEC_PRESENT:' <<<"$other_build_step"; then
-    pass "action.yml's $other_agent build-prompt step does NOT reference SPEC_FILE/SPEC_PRESENT (apollo-only)"
-  else
-    fail "action.yml's $other_agent build-prompt step unexpectedly references SPEC_FILE/SPEC_PRESENT, or the step could not be isolated"
-  fi
-done
-
-# action.yml must declare the github_token input — passing the workflow token to
-# claude-code-action explicitly is what lets consumers skip granting id-token: write (see
-# DESIGN.md's "Security posture": claude-code-action's token.ts checks github_token FIRST and
-# only falls back to its internal OIDC-token-exchange bootstrap when it's unset).
+# action.yml must keep declaring the github_token input, so that workflows that set it still run.
+# Nothing reads it: tests/test_action.py checks that the step with the model gets no GitHub token.
 if grep -qE '^  github_token:' "$ACTION_YML"; then
   pass "action.yml declares a github_token input"
 else
   fail "action.yml MISSING a github_token input declaration"
 fi
 
-# Every one of the five run-agent (claude-code-action) steps in action.yml must wire
-# github_token through to the underlying action — one per agent (artemis, apollo, socrates,
-# diogenes, plato).
-action_github_token_wires="$(grep -cE 'github_token: \$\{\{ inputs\.github_token \}\}' "$ACTION_YML")"
-if [[ "$action_github_token_wires" -eq 5 ]]; then
-  pass "action.yml wires github_token into all 5 run-agent steps"
-else
-  fail "action.yml wires github_token into $action_github_token_wires run-agent step(s), expected 5"
-fi
+# How the action treats the repo it runs in. The reviewer starts in an empty folder with the user and
+# project settings off (pantheon/reviewer.py), so nothing has to be deleted from the checkout first.
+# Steps that run after this action in the same job must find their files untouched.
 
-# ---------------------------------------------------------------------------------------------
-# CRITICAL-1's config/MCP/hooks auto-discovery vector (adversarial review, round 8, live Artemis
-# blocker on this PR's own self-hosted gate — corrected in round 9 after a P2 finding on the
-# round-8 fix ITSELF). History, briefly (full writeup: action.yml's own "steps:"-level comment):
-#   - Round 8 first fix: unconditional --bare in claude_args PLUS a hand-rolled `rm -rf .mcp.json
-#     .claude CLAUDE.md` "scrub" step.
-#   - --bare broke --json-schema-driven structured_output on this Action lane (a live
-#     self-hosted-gate run failed both agents to UNVERIFIED) — reverted, asserted ABSENT below.
-#   - The scrub step was DESTRUCTIVE to a CONSUMING repo's own workspace: a repo that legitimately
-#     tracks `.claude/`/`CLAUDE.md`/`.mcp.json` and runs steps after this action in the same job
-#     would find those files permanently deleted — a real P2, more serious than its badge, and
-#     the opposite of this action's own "nothing is copied into the target repo" promise.
-#   - Round 9 fix: REMOVED the scrub step entirely. `anthropics/claude-code-action`'s own pinned
-#     source (`src/entrypoints/run.ts`, the SHA pinned above) already restores
-#     `.claude`/`.mcp.json`/`.claude.json`/`.gitmodules`/`.ripgreprc`/`CLAUDE.md`/
-#     `CLAUDE.local.md`/`.husky` from the PR's base branch, UNCONDITIONALLY for every PR-triggered
-#     run — confirmed firing live in this repo's own self-check log (the exact console line):
-#     `Restoring .claude, .mcp.json, .claude.json, .gitmodules, .ripgreprc, CLAUDE.md,
-#     CLAUDE.local.md, .husky from origin/dev (PR head is untrusted)`. No code of this repo's own
-#     mutates the consuming workspace for this vector at all — the safest possible fix.
-# ---------------------------------------------------------------------------------------------
-
+# --bare is not used: the settings above do that job, and this keeps it out of action.yml.
 if grep -qE '^\s*--bare\s*$' "$ACTION_YML"; then
-  fail "action.yml passes --bare in claude_args — this breaks --json-schema/structured_output on this Action surface (confirmed via a live self-hosted-gate failure); reverted deliberately, see the claude_args step's own comment"
+  fail "action.yml passes --bare; the reviewer's options belong in pantheon/reviewer.py"
 else
-  pass "action.yml does NOT pass --bare (would break --json-schema/structured_output on this Action surface — confirmed live)"
+  pass "action.yml does NOT pass --bare (the reviewer's options are in pantheon/reviewer.py)"
 fi
 
-# The scrub step must NOT exist (a round-9 regression guard, inverted from the round-8
-# assertion this replaces): re-adding a hand-rolled workspace-mutating scrub step would reopen
-# the exact adopter-data-loss bug round 9 closed, and is redundant with the native
-# restore-config protection documented above.
+# No step may clear Claude Code files out of the checkout.
 if grep -qF 'name: Scrub Claude auto-discovery surface from the workspace' "$ACTION_YML"; then
-  fail "action.yml has a 'Scrub Claude auto-discovery surface' step again — this class of fix was reverted for destroying a consuming repo's own tracked .claude//.mcp.json/CLAUDE.md; use claude-code-action's own native restore-config protection instead (see the steps:-level comment at the top of this file)"
+  fail "action.yml has a 'Scrub Claude auto-discovery surface' step — it deletes a consuming repo's own tracked .claude//.mcp.json/CLAUDE.md, which later steps in the job may need; the reviewer starts in an empty folder and never loads them"
 else
-  pass "action.yml does NOT scrub/mutate the workspace for the CRITICAL-1 vector (relies on claude-code-action's own native restore-config protection instead)"
+  pass "action.yml does NOT scrub/mutate the workspace (the reviewer starts in an empty folder and never loads it)"
 fi
 
-# Non-destructiveness, checked broadly, not just for the exact round-8 shape: action.yml may not
-# contain a LIVE (non-comment) `rm -rf`/`rm -f`/`rm -r` (any form) targeting .mcp.json, .claude,
-# or CLAUDE.md anywhere at all — this is the actual invariant the coordinator's round-9 finding
-# cares about (adopter content must never be deleted by this repo's own code), not just "no step
-# with this exact name". Comment lines are exempt (this file deliberately documents the reverted
-# round-8 shape, `rm -rf .mcp.json .claude CLAUDE.md`, as HISTORY — a YAML `#`-prefixed line,
-# after stripping leading whitespace, same convention `grep -v` filters elsewhere in this repo's
-# own suites use for "this text describes past code, not live code").
-# Any rm form is destructive here — recursive OR not, flags or none, target in ANY argument
-# position: `rm -f .mcp.json`, `rm --force CLAUDE.md`, `rm -f -r .claude`, bare `rm .mcp.json`,
-# AND `rm -rf build/ .mcp.json` (target after other paths) all delete adopter content just as
-# surely as the original round-8 `rm -rf` shape did. So the match is deliberately maximal:
-# `rm` followed by ANYTHING on the same line that ends up naming adopter content. Bias is
-# fail-closed — a non-comment line that says `rm` and mentions .mcp.json/.claude/CLAUDE.md
-# anywhere after it trips the guard even if the mention were somehow benign; that's the right
-# failure mode for a class this repo has already shipped once (round 8).
+# The same, for any step: no line that isn't a comment may use `rm`, in any form and with any flags, on
+# .mcp.json, .claude or CLAUDE.md. The match is broad on purpose, so a harmless line that names one of
+# them after `rm` fails too.
 destructive_hits="$(grep -nE '(^|[^a-zA-Z0-9_-])rm[[:space:]]+.*(\.mcp\.json|\.claude([^-]|$)|CLAUDE\.md)' "$ACTION_YML" | grep -vE ':[[:space:]]*#' || true)"
 if [[ -n "$destructive_hits" ]]; then
   fail "action.yml contains a LIVE rm (any form) targeting .mcp.json/.claude/CLAUDE.md — this would destroy a consuming repo's own tracked content:"

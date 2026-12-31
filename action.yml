@@ -1,118 +1,23 @@
-# action.yml — review-pantheon as a published GitHub Action.
+# action.yml — review-pantheon as a GitHub Action.
 #
-# The zero-footprint install: a target repo's whole integration is the ~20-line workflow stub
-# at examples/review-gate.yml (Way C) — nothing is copied into the target repo. install.sh's Way
-# A generates a comparably thin caller of this same file (issue #36 — it used to vendor a whole
-# second ~1,000-line reimplementation instead; that duplicate is gone). Every file this action
-# reads at run time — its bundled personas, the pantheon package (whose `pantheon.verdict`
-# module decides every verdict — the one implementation every lane calls), action/lib/*.sh, the
-# JSON schema below — is read from `${{ github.action_path }}` (with the one opt-in exception
-# documented a few paragraphs down: the `personas_path` input, base-pinned from the consuming
-# repo's base commit), i.e.
-# review-pantheon's own checkout as GitHub Actions pulls it for the `uses:` reference (run via
-# `PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/verdict.py"`
-# — a `pip install` is not needed, a stdlib-only package runs straight from its own checkout).
+# A repo that uses it adds one short workflow (examples/review-gate.yml) and no other file. Everything this
+# reads at run time comes from its own checkout at `github.action_path`, apart from what it reads from the
+# reviewed repo's base commit: the house rules, the governing spec, and `personas_path` if it is set.
 #
-# Deliberately NOT `python3 -m pantheon.verdict` (a Codex P1 finding on this port's own PR): `-m`
-# prepends the CURRENT WORKING DIRECTORY to sys.path[0] — BEFORE any PYTHONPATH entry — and every
-# step here runs with the CONSUMING repo's checkout as cwd (the default working-directory for a
-# composite-action step, never overridden below). A fork PR that commits its own top-level
-# `pantheon/verdict.py` would get that file imported instead of the trusted one at
-# `github.action_path`, forging its own verdict — the identical shadow class
-# `pantheon.execution.resolve_console_script`'s own three-round fix history already closes for
-# the readonly-tier wrapper invocation (see that function's docstring). Invoking the trusted
-# `verdict.py` by its own absolute path instead of via `-m` closes it the same way a resolved
-# console script does: the script's OWN directory becomes sys.path[0], never the caller's cwd —
-# verified live against a reproduction (a same-named `pantheon/verdict.py` planted in a
-# hostile-checkout-shaped cwd) before landing this fix.
+# Four parts, in one job:
+#   1. Checks: the trigger is one this is safe under, and there is one credential.
+#   2. Install: one known version of Claude Code, checked against its hash (pantheon/claude_install.py).
+#   3. Review: pantheon/action.py. It has the Claude credential and no GitHub token. It leaves a comment
+#      in a file and a color in its outputs.
+#   4. Comment and enforce: has the GitHub token, and calls no model.
 #
-# Not from the calling repo. The one opt-in exception is the
-# `personas_path` input (a consuming workflow author pointing this action at a repo-local
-# persona fork instead) — that content is base-pinned from the PR's base commit via `git show`
-# (see the "Resolve gate configuration" step and the input's own description below), never read
-# from the calling repo's checked-out working tree, for the same fork-PR-injection reason
-# REVIEW_RULES.md/DESIGN.md are (DESIGN.md's "Security posture").
+# Python files run by their absolute path under `python3 -I`. `-m`, or a plain `python3 file.py` with
+# PYTHONPATH set, would let a file in the repo under review stand in for a module.
 #
-# anthropics/claude-code-action is pinned below to a real, verified commit SHA — v1.0.298,
-# tag `v1.0.298` (pin the full SHA, not a tag, since tags on that repo move):
-#   https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
-#   SHA: bbf0250c9672175517039bce8e01e0ec1dfc7b23
-# Verified by dereferencing the annotated tag to its commit in a clone, then reading what changed
-# since the prior pin (v1.0.195). It installs Claude Code 2.1.345. The inputs and outputs used
-# here are the same. Three defaults changed, and each is dealt with in this repo:
-#   - Sessions start in auto mode, where a safety review can allow calls our rules don't. The
-#     explicit `--permission-mode dontAsk` below comes later in the arguments and wins.
-#   - On PRs whose author has no write access, `python3` and other interpreters are denied. The
-#     git wrapper is therefore launched through action/lib/git-readonly.sh.
-#   - PRs from forks are skipped. No credential reaches those runs anyway, except in a private
-#     repo set to send secrets to forks, where the gate now ends unverified (SECURITY.md).
-#   https://github.com/anthropics/claude-code-action/compare/v1.0.195...v1.0.298
-# against that repo's own migration guide for what changed in its v1.0 rewrite:
-#   https://github.com/anthropics/claude-code-action/blob/main/docs/migration-guide.md
-# Confirmed real names (all four of our prior guesses needed correcting — see git history for
-# what they were before this file existed):
-#   - auth inputs: `claude_code_oauth_token` and `anthropic_api_key` (both optional; exactly
-#     one must be set) — these two guesses were correct.
-#   - prompt input: `prompt` — correct as guessed.
-#   - tool allowlist: NOT an `allowed_tools` input (that was a v0.x input, removed in v1) — it's
-#     now `--allowedTools` inside the free-form `claude_args` input (CLI-flag passthrough).
-#   - result output: there is NO `result` output in v1 (the whole v0.x "read raw text output"
-#     model is gone). v1's outputs are `execution_file`, `branch_name`, `github_token`,
-#     `structured_output`, `session_id`. This action uses `structured_output`, populated by
-#     passing `--json-schema '<schema>'` in `claude_args` — see
-#     https://github.com/anthropics/claude-code-action/blob/bbf0250c9672175517039bce8e01e0ec1dfc7b23/docs/usage.md#structured-outputs.
-#     This is a materially better mechanism than the old "extract trailing JSON from raw text"
-#     approach the now-deleted vendored action/review.yml used to rely on (issue #36) — the
-#     schema is enforced by the upstream action itself, not just hoped for in a persona's
-#     closing instructions.
-#
-# Composite-action constraints (verified against GitHub's own docs, not assumed):
-#   - No `strategy`/`matrix` inside a composite action — that's a job-level-only concept. A
-#     composite action's `runs.steps` is a static list; it cannot loop dynamically over a
-#     runtime input (this `agents` input is a string, "artemis apollo" by default, evaluated
-#     at run time — there is no way to turn that into N `uses:` steps). The five possible
-#     agents (agents/*.md — the fixed, bundled persona set) are therefore unrolled into five
-#     static build/run/decide step trios below, each gated by `if: contains(inputs.agents,
-#     '<name>')`. That's structural duplication (GitHub Actions leaves no alternative for a
-#     `uses:` step specifically), not logic duplication — the logic each trio shares
-#     (prompt-building, verdict-deciding) lives once in action/lib/*.sh and `pantheon.verdict`
-#     (the one implementation this file calls, invoked five times with different arguments, not
-#     five times hand-written).
-#   - Every agent here runs SEQUENTIALLY in one job, not as parallel matrix legs — a composite
-#     action can't use `strategy`/`matrix` at all (see above), so there is no way to run agents
-#     as concurrent matrix legs the way the now-deleted vendored action/review.yml's
-#     artemis/apollo pair used to (issue #36). Simplicity over parallelism: one job means the
-#     per-agent decide steps' outputs are readable directly via `steps.<id>.outputs` by the
-#     final combine step in the SAME job — no cross-job artifact upload/download round-trip. The
-#     cost is wall-clock: N agents run one after another, not concurrently. Given the default
-#     panel is two agents and this action targets whoever wants the simplest possible install,
-#     that tradeoff was made deliberately — parallelizing multiple agents inside one composite
-#     action isn't achievable without job-boundary machinery a composite action structurally
-#     cannot have, and this action's whole point is not requiring the target repo to maintain
-#     that machinery itself.
-#   - `steps.<id>.outcome` inside a composite action's own conditionals was historically broken
-#     (always empty — actions/runner#1578) but was fixed via actions/runner#1600; current
-#     runner versions support it, and `if: always()` on later composite steps behaves the same
-#     as job-level `always()`. This action still avoids leaning on that where a simpler
-#     mechanism exists: `continue-on-error: true` on the `uses:` and `decide` steps (rather than
-#     relying on always()-chains) is enough to guarantee the combine/enforce steps always run,
-#     because a `continue-on-error` step never marks the composite action itself as failed in
-#     the first place, so there's nothing for a later step to have to survive.
-#   - This action does NOT declare `permissions:` — composite actions can't; the CALLING job
-#     must grant `contents: read` (for its own checkout) and `pull-requests: write` (for the
-#     combined comment this action posts). See examples/review-gate.yml.
-#   - This action does NOT check out the target repo itself — the caller must, with enough
-#     `fetch-depth` for `git diff <base>...<head>` to resolve (fetch-depth: 0 is simplest). See
-#     examples/review-gate.yml.
-#   - Draft-PR skipping is NOT implemented inside this action — it can't be: whether the job
-#     that invokes this action runs at all is decided by the CALLING workflow's job-level `if:`,
-#     before this action ever starts. See examples/review-gate.yml's `if:`.
-#   - Docs-only Apollo skip IS implemented inside this action (it needs the diff, which this
-#     action already computes) — loud 🟡 skip, no Apollo run.
-#
-# What CI covers: `.github/workflows/ci.yml`'s `composite-action-self-check` job checks that the YAML
-# parses and that every file this action references under `github.action_path` actually exists. On a
-# PR with the token secret present, it also runs this action live against that PR (`uses: ./`).
+# What the calling workflow has to do, because a composite action can't:
+#   - grant `contents: read` and `pull-requests: write`
+#   - check the repo out with `fetch-depth: 0`
+#   - skip draft pull requests with the job's own `if:`
 
 name: "review-pantheon gate"
 description: >-
@@ -135,10 +40,10 @@ inputs:
     required: false
   github_token:
     description: >-
-      GitHub token claude-code-action uses for its GitHub API access; defaults to the workflow
-      token, which avoids any need for id-token: write permissions.
+      No longer used, and safe to remove. Kept so that workflows that set it still run. The comment is
+      posted with the workflow's own token, and reviewers get no GitHub token.
     required: false
-    default: ${{ github.token }}
+    default: ""
   agents:
     description: >-
       Space-separated personas to run, drawn from: artemis apollo socrates diogenes plato
@@ -188,20 +93,13 @@ inputs:
     default: "true"
   execution:
     description: >-
-      Tool-execution tier for every underlying claude-code-action invocation: "readonly" (the
-      default) restricts Bash to a read-only git allowlist (diff/show/log/status) and Read/Grep/
-      Glob to the checkout without its `.git` folder. Reviewing a PR diff is
-      reviewing content that's 100% attacker-controlled on a fork, so this is the mechanical
-      backstop behind the personas' own "read-only" instructions (which prompt injection can
-      defeat, being prose). "trusted" restores full Bash, the pre-existing behavior — reserve it
-      for own-repo/trusted-author use only, never for reviewing a fork PR you don't control. See
-      DESIGN.md's "Security posture".
+      No longer used, and safe to remove. Every review is read-only: reviewers have no shell and can
+      only read the change and the repo's commits. "trusted" prints a warning and changes nothing.
     required: false
     default: "readonly"
   mode:
     description: >-
-      "gate" (the default) is the enforcing twin panel documented above — unchanged, byte-for-
-      byte, by this input's own addition. "counsel" instead runs the three counsel personas
+      "gate" (the default) is the enforcing twin panel documented above. "counsel" instead runs the three counsel personas
       (socrates diogenes plato — the `agents` input is ignored in this mode, same as the CLI's
       `pantheon counsel` subcommand it mirrors) and posts ONE advisory comment under a clear
       "advisory, not a gate" banner. A counsel verdict or review error never fails this
@@ -216,22 +114,6 @@ inputs:
 runs:
   using: "composite"
   steps:
-    # Mechanical enforcement of the rule this file's own header (and SECURITY.md's "Fork pull
-    # requests") states in prose: NEVER wire this gate to `pull_request_target` or `workflow_run`.
-    # Both give the job running THIS action's own steps (checkout, prompt-building, the model
-    # invocation) access to the BASE repository's secrets while reviewing content that, on a fork
-    # PR, is 100% attacker-controlled — `pull_request_target` runs the base repo's own workflow
-    # file but can still be pointed at a fork's checkout/diff by the calling workflow, and
-    # `workflow_run` inherits its triggering workflow's privileged context over whatever that
-    # workflow's own artifacts/checkout hold. The FIRST step, no `if:` gate, no
-    # `continue-on-error` — a bare comment saying "don't do this" is prose a misconfigured caller
-    # workflow can still ship; this is the mechanical backstop. Deliberately NOT the same code
-    # path as the fork-PR skip below (the "Assert exactly one auth input is set" step's own
-    # `IS_FORK` exit-0): that path is a LEGITIMATE, expected skip for an ordinary `pull_request`
-    # run from a fork (GitHub withholds secrets from it by design, so there is nothing dangerous
-    # to gate against — reviewing is simply impossible, not unsafe). This step is the opposite
-    # case — a run that DOES have secrets in scope, over content it structurally should not — and
-    # it hard-fails rather than skips.
     - name: Require an allowed trigger
       shell: bash
       env:
@@ -239,31 +121,14 @@ runs:
         MODE: ${{ inputs.mode }}
       run: |
         set -euo pipefail
-        # ALLOWLIST, not a blacklist of the events that happen to be dangerous. An earlier
-        # draft refused two named triggers; review pointed out that
-        # `pull_request_review_comment` and `pull_request_review` also run from the BASE
-        # repository with secrets while carrying a populated `github.event.pull_request`
-        # payload — so they passed the blacklist, received the credential, and would have
-        # driven a model over fork-controlled content. Enumerating the unsafe events means
-        # being wrong every time GitHub adds one. Every gate-only step below reads the PR
-        # number and base/head SHAs from `github.event.pull_request`, so `pull_request` is the
-        # only context gate mode is built for; everything else fails closed, by construction.
-        #
-        # `mode: counsel` additionally allows `workflow_dispatch` (issue #95) — that trigger
-        # carries NO `github.event.pull_request` at all (there may be no PR yet — "run counsel
-        # on a branch on demand" is the whole point) and, unlike a PR event, cannot be forced
-        # onto this job by an outside contributor: only a principal with write/triage access to
-        # THIS repository can dispatch it, over a ref THEY chose, so there is no fork-controlled
-        # content in scope the way there is for every OTHER non-pull_request trigger this
-        # allowlist still refuses (see SECURITY.md's "Fork pull requests" section for exactly
-        # which ones, and why — deliberately not re-spelled here; tests/check_action_expressions
-        # .py's check_no_pull_request_target's own docstring is why this file names no forbidden
-        # trigger literally, not even in a comment or an error string). This carve-out is
-        # intentionally NOT extended to gate mode (`mode` still defaults to "gate", so this
-        # branch is unreachable there) — see this step's own continue-on-error-free status: a
-        # misconfigured trigger is a security control, not a review outcome, and DESIGN.md's
-        # "counsel mode" section is explicit that the never-fails-the-job carve-out does not
-        # reach this check.
+        case "$MODE" in
+          ""|gate|counsel) ;;
+          *) echo "::error::review-pantheon: mode must be 'gate' or 'counsel', in lower case, not '$MODE'."; exit 1 ;;
+        esac
+        # A list of what is allowed, so that an event GitHub adds later is refused. Several events run with
+        # the base repo's secrets over content a fork can control. `workflow_dispatch` carries no pull
+        # request and can only be started by someone with write access, on a ref they chose. Only counsel
+        # has a use for it.
         if [ "$EVENT_NAME" = "pull_request" ]; then
           exit 0
         fi
@@ -273,22 +138,13 @@ runs:
         echo "::error::review-pantheon: refusing to run under the '$EVENT_NAME' trigger in '$MODE' mode. Gate mode is built for the plain pull_request context only. Counsel mode additionally allows workflow_dispatch. Every other trigger is refused in both modes, including any privileged one that still populates github.event.pull_request while running with this repository's secrets over content a fork can control. See SECURITY.md, 'Fork pull requests', and DESIGN.md's 'counsel mode' section."
         exit 1
 
-    # No scrub step for `.claude`/`.mcp.json`/CLAUDE.md here: `anthropics/claude-code-action`'s
-    # own pinned source (`src/entrypoints/run.ts`'s `restoreConfigFromBase`) already restores
-    # those sensitive paths from the PR's base branch, unconditionally, before the CLI's own
-    # startup ever reads them — a hand-rolled `rm -rf` would be redundant at best and, done
-    # destructively, would delete an adopter's own tracked files. Do not re-add one; if the pin
-    # above is ever bumped, re-verify `restoreConfigFromBase` still exists and still fires
-    # unconditionally for PR events (see #25 for the finding this closed).
     - name: Assert exactly one auth input is set
       id: auth
       shell: bash
       env:
         OAUTH_TOKEN: ${{ inputs.claude_code_oauth_token }}
         API_KEY: ${{ inputs.anthropic_api_key }}
-        # Gated on the event: off a pull_request, `github.event.pull_request` is null, so a bare
-        # inequality would report "this PR is from a fork" on a push/workflow_dispatch run with a
-        # genuinely missing secret — the same false diagnosis this whole change removes.
+        # Only a pull request can be from a fork. A missing secret on any other event is a missing secret.
         IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
       run: |
         set -euo pipefail
@@ -297,22 +153,9 @@ runs:
           exit 1
         fi
         if [ -z "$OAUTH_TOKEN" ] && [ -z "$API_KEY" ]; then
-          # A FORK PR IS NOT A MISCONFIGURATION — say which one this is.
-          #
-          # GitHub withholds `secrets.*` from a `pull_request` run originating in a fork, on
-          # purpose: the PR's own code runs in that job, so an available credential would be a
-          # stranger's for the taking. The caller's secrets input therefore arrives here as
-          # the empty string, and no provider call is possible.
-          #
-          # Reporting that as "you forgot to set a secret" is simply false, and it sent every
-          # fork contributor looking for a setting the maintainer had already configured. The
-          # gate now names the real cause and, on a fork, exits 0 rather than pinning a
-          # permanently-red required check to a PR nobody can turn green.
-          #
-          # It is NOT a pass. The step summary says NOT GATED in as many words, because the one
-          # dangerous reading of a green check is "this was reviewed".
-          #
-          # NEVER "fix" this with `pull_request_target` — see SECURITY.md's "Fork pull requests".
+          # GitHub withholds secrets from a fork's run on purpose, so on a fork this isn't a setup mistake.
+          # It ends 0, since a contributor can't fix it, and says plainly that nothing was reviewed. Don't
+          # work around it with a trigger that hands secrets to forks (SECURITY.md, "Fork pull requests").
           if [ "$IS_FORK" = "true" ]; then
             echo "::notice::review-pantheon: NOT GATED — this PR is from a fork, and GitHub withholds repository secrets from fork runs by design, so there is no credential to review with. Expected, not a misconfiguration. The PR has NOT been reviewed; review it manually."
             {
@@ -333,949 +176,78 @@ runs:
         fi
         echo "gated=true" >> "$GITHUB_OUTPUT"
 
-    # PR metadata is attacker-controlled on forks (DESIGN.md's "Security posture") — validated
-    # before it touches any shell command, like the CLI lane's head-SHA check in `pantheon.cli`. Only
-    # the two SHAs are checked here; the branch name and title travel by env and are fenced in the
-    # prompt. BASE_SHA specifically feeds `git show`/`git diff`
-    # below (the Resolve-gate-configuration step's base-pinned rules/spec reads, and the
-    # Detect-docs-only-diff step) — both runs BEFORE this fix validated it. Runs before every
-    # step that touches either SHA in a shell command; a failure here fails the whole composite
-    # action closed (no continue-on-error on this step) before anything downstream executes.
-    - name: Validate PR base/head SHAs
-      if: ${{ steps.auth.outputs.gated != 'false' && github.event_name == 'pull_request' }}
-      shell: bash
-      env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      run: |
-        set -euo pipefail
-        SHA_RE='^[0-9a-f]{7,40}$'
-        if ! [[ "$BASE_SHA" =~ $SHA_RE ]]; then
-          echo "::error::review-pantheon: unsafe base SHA '$BASE_SHA' from PR event context — UNVERIFIED, refusing to use it in any git command."
-          exit 1
-        fi
-        if ! [[ "$HEAD_SHA" =~ $SHA_RE ]]; then
-          echo "::error::review-pantheon: unsafe head SHA '$HEAD_SHA' from PR event context — UNVERIFIED, refusing to use it in any git command."
-          exit 1
-        fi
-
-    # counsel mode's workflow_dispatch lane has no `github.event.pull_request` at all (issue
-    # #95) — there is no PR yet, that's the point ("run counsel on a branch on demand"). This
-    # step resolves the same base/head SHA shape every downstream step below expects, straight
-    # from the checked-out working tree instead: safe to do here (unlike the base-pinned reads
-    # elsewhere in this file) because workflow_dispatch cannot be triggered by a fork or an
-    # outside contributor — only a principal with write/triage access dispatches it, over a ref
-    # THEY chose, so there is no attacker-controlled content in scope the way a PR head is.
-    #
-    # Default-branch resolution (Codex P2, PR #98): `refs/remotes/origin/HEAD` is an OPTIONAL
-    # symbolic ref (git's own docs say so — it is set by `git clone`/`git remote set-head`, never
-    # guaranteed by a checkout action's `fetch-depth`) and a repo whose default branch isn't
-    # literally "main" would silently review against the wrong ref if this ever fell through to a
-    # hardcoded guess. Three-deep, most-trustworthy-first, no silent guess at the end:
-    #   1. `github.event.repository.default_branch` — the SAME `github` context every other step
-    #      in this file already reads (composite-action steps share the calling job's context
-    #      wholesale; no input plumbing needed), populated by GitHub itself for every event that
-    #      carries a `repository` payload, workflow_dispatch included.
-    #   2. `refs/remotes/origin/HEAD`, if GitHub's own event payload was somehow empty.
-    #   3. `git remote show origin`'s "HEAD branch:" line — queries the remote directly rather
-    #      than relying on a local symref at all.
-    # If all three come up empty, this step FAILS LOUD (`::error::` + `exit 1`) instead of
-    # defaulting to "main" — reviewing against a wrong ref silently would be worse than not
-    # reviewing. `continue-on-error: true` unconditionally (this step only ever runs in counsel
-    # mode, gated below) still means that failure degrades the OVERALL run to an all-UNVERIFIED
-    # counsel comment, never a failed job: see this action's `mode` input description, this file's
-    # "resolve_ok" comment on the "Resolve gate configuration" step, and DESIGN.md's "counsel
-    # mode" section for the fail-closed carve-out this is part of.
-    #
-    # base_sha (DIFF) vs policy_sha (POLICY ANCHOR) — issue #102's first finding. This step used
-    # to output a single `base_sha`, the merge-base of the default branch and HEAD, and every
-    # downstream base-pinned read (rules_file/spec_file/personas_path) anchored to it too. That
-    # conflates two different questions the CLI's `--branch` lane already keeps separate (see
-    # DESIGN.md's "Review modes" section, "`base_sha` anchors to the base branch TIP on both
-    # lanes"): what changed (the DIFF, which correctly wants the merge-base — three-dot diff
-    # semantics cover exactly what this branch changed, not what the base moved on to since) vs.
-    # which policy governs the review (which must be the base's CURRENT tip — a branch cut before
-    # the default branch tightened REVIEW_RULES.md, a custom persona, or gate.conf's execution=
-    # tier must still be reviewed under today's policy, not the stale one in force when it forked;
-    # pinning policy to the merge-base would silently under-enforce exactly the branches oldest
-    # enough to predate a tightened rule). `base_sha` below keeps its prior diff-only meaning
-    # (merge-base); `policy_sha` is new — the base ref's own tip, via `git rev-parse`, never the
-    # merge-base — and is what the "Resolve gate configuration" step's own `BASE_SHA` env now
-    # anchors base-pinned reads to for this lane.
-    - name: Resolve workflow_dispatch context (counsel mode)
-      id: wd-context
-      if: ${{ inputs.mode == 'counsel' && github.event_name == 'workflow_dispatch' && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        REPO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: |
-        set -euo pipefail
-        HEAD_SHA="$(git rev-parse HEAD)"
-        DEFAULT_BRANCH="$REPO_DEFAULT_BRANCH"
-        if [ -z "$DEFAULT_BRANCH" ]; then
-          DEFAULT_BRANCH="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
-        fi
-        if [ -z "$DEFAULT_BRANCH" ]; then
-          DEFAULT_BRANCH="$(git remote show origin 2>/dev/null | sed -n 's/^ *HEAD branch: //p')"
-        fi
-        if [ -z "$DEFAULT_BRANCH" ]; then
-          echo "::error::review-pantheon: could not resolve this repository's default branch — github.event.repository.default_branch was empty, refs/remotes/origin/HEAD is unset, and 'git remote show origin' returned nothing. Counsel mode's workflow_dispatch lane needs a base to diff against; refusing to guess one."
-          exit 1
-        fi
-        # Two of them don't pass for one SHA, so the check below stops.
-        BASE_SHA="$(git merge-base --all "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")"
-        POLICY_SHA="$(git rev-parse "origin/${DEFAULT_BRANCH}")"
-        SHA_RE='^[0-9a-f]{7,40}$'
-        if ! [[ "$HEAD_SHA" =~ $SHA_RE ]]; then
-          echo "::error::review-pantheon: unsafe resolved head SHA '$HEAD_SHA' — refusing to use it in any git command."
-          exit 1
-        fi
-        if ! [[ "$BASE_SHA" =~ $SHA_RE ]]; then
-          echo "::error::review-pantheon: the merge base resolved to '${BASE_SHA//$'\n'/ }', not one commit SHA — refusing to use it in any git command. If it names several, merge the default branch into this one."
-          exit 1
-        fi
-        if ! [[ "$POLICY_SHA" =~ $SHA_RE ]]; then
-          echo "::error::review-pantheon: unsafe resolved policy-anchor SHA '$POLICY_SHA' — refusing to use it in any git command."
-          exit 1
-        fi
-        echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
-        echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
-        echo "policy_sha=$POLICY_SHA" >> "$GITHUB_OUTPUT"
-        echo "base_ref=$DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
-
-    - name: Resolve gate configuration
-      id: resolve
+    # No credential in this step: it only downloads.
+    - name: Install Claude Code
+      id: install
       if: ${{ steps.auth.outputs.gated != 'false' }}
-      # false for the default mode ("gate") — byte-identical, this step still hard-fails the
-      # whole action on a bad config exactly as before. true only for counsel mode: this step's
-      # failure (e.g. a refused base-pinned read) must degrade to an all-UNVERIFIED counsel
-      # comment, never a failed job — the fail-closed carve-out documented on the `mode` input
-      # and in DESIGN.md's "counsel mode" section.
-      continue-on-error: ${{ inputs.mode == 'counsel' }}
-      shell: bash
-      env:
-        PERSONAS_PATH: ${{ inputs.personas_path }}
-        RULES_FILE: ${{ inputs.rules_file }}
-        SPEC_FILE: ${{ inputs.spec_file }}
-        MODEL: ${{ inputs.model }}
-        EXECUTION: ${{ inputs.execution }}
-        ACTION_PATH: ${{ github.action_path }}
-        # This step's BASE_SHA is the POLICY anchor — every pantheon_base_pinned_read call below
-        # (personas_path, RULES_FILE, SPEC_FILE) resolves against it. workflow_dispatch (counsel
-        # mode only) has no github.event.pull_request at all, so it comes from the "Resolve
-        # workflow_dispatch context" step's `policy_sha` output — the default branch's current
-        # TIP, deliberately NOT that same step's `base_sha` (the merge-base, used only for the
-        # diff) — see that step's own comment and DESIGN.md's "Review modes" section for why the
-        # two must differ (issue #102): pinning policy to the merge-base would review a branch cut
-        # before the default branch tightened REVIEW_RULES.md/a persona/gate.conf's execution=
-        # tier under the stale, weaker policy in force when it forked. For every pull_request run
-        # (gate mode always; counsel mode's PR+label lane) this ternary resolves to exactly the
-        # same github.event.pull_request.base.sha as before mode existed — byte-identical for gate
-        # mode, which never sees any other event (enforced by the "Require an allowed trigger"
-        # step) — the PR's base SHA is already the base branch's tip at merge time, so no split is
-        # needed there.
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
-      run: |
-        set -euo pipefail
-
-        # pantheon_base_pinned_read (issue #6, round-2 Codex P2 finding) — symlink-safe
-        # base-pinned reads (see pantheon/basepin.py's own docstring for the full contract).
-        # Invoked via its OWN ABSOLUTE PATH at this action's own trusted checkout
-        # ($ACTION_PATH), deliberately NOT `python3 -m pantheon.basepin` — the identical
-        # `-m`-prepends-cwd-to-sys.path shadow vector `pantheon.verdict`'s own invocation below
-        # closes the same way (see the "Decide verdict" steps' comments). PYTHONPATH supplies
-        # $ACTION_PATH so basepin.py's own `from pantheon import execution` resolves.
-        pantheon_base_pinned_read() {
-          PYTHONPATH="$ACTION_PATH" python3 "$ACTION_PATH/pantheon/basepin.py" read "$@"
-        }
-
-        # Tiered execution (HIGH-1 fix — see the `execution` input's own description and
-        # DESIGN.md's "Security posture"). Fail loud on an unrecognized value rather than
-        # silently coercing to a guess — this is a security default, same posture as the
-        # auth-input assertion step above.
-        #
-        # readonly is routed through pantheon/execution.py's `wrapper` CLI (this action's own
-        # checkout at $ACTION_PATH — no vendoring needed), not a bare `Bash(git diff *)`-style
-        # prefix pattern: a prefix match can't tell a read-only git
-        # subcommand from the same subcommand carrying a writing/execution-capable flag
-        # (`--output=`, `--ext-diff`) — a real Codex finding on this PR. See that module's own
-        # docstring for the finding this closes. Invoked by its OWN ABSOLUTE PATH (never
-        # `python3 -m pantheon.execution wrapper`, which would let a PR-committed
-        # `pantheon/execution.py` shadow the trusted one via the cwd-prepend vector) — the
-        # literal string below is what the model must type verbatim to match
-        # `Bash($GIT_WRAPPER *)`, so no PYTHONPATH is embedded in it (execution.py imports
-        # nothing from the `pantheon` package itself). It must not start with `python3`: see
-        # git-readonly.sh.
-        GIT_WRAPPER="$ACTION_PATH/action/lib/git-readonly.sh"
-        # DENIED_TOOLS is the deny-list companion to ALLOWED_TOOLS, and it is generated by
-        # pantheon/execution.py's disallowed_tools_for() rather than duplicated here — that
-        # function is the ONE source for the tier->deny decision, exactly as allowed_tools_for()
-        # is for the allow decision. Hand-copying the list into shell is how the two surfaces
-        # would drift; tests/test_workflow_shape.py's test_action_tool_policy_is_asserted_for_both_tiers
-        # asserts the generated claude_args for both tiers (an earlier version of this comment named
-        # a test that never inspected these values at all).
-        case "$EXECUTION" in
-          readonly)
-            # Reads stay inside the checkout, plus the two pinned files the prompt points at (written
-            # below). Claude Code also lets a session read its own saved tool output, such as a long diff.
-            # The deny list keeps them out of `.git`. `//` starts an absolute path.
-            ALLOWED_TOOLS="Read(./**),Grep(./**),Glob(./**)"
-            ALLOWED_TOOLS="$ALLOWED_TOOLS,Read(/$RUNNER_TEMP/pantheon-rules-content.txt),Read(/$RUNNER_TEMP/pantheon-spec-content.txt)"
-            ALLOWED_TOOLS="$ALLOWED_TOOLS,Bash($GIT_WRAPPER *)"
-            DENIED_TOOLS="$(python3 "$ACTION_PATH/pantheon/execution.py" disallowed-tools readonly)"
-            ;;
-          trusted)
-            ALLOWED_TOOLS='Read,Grep,Glob,Bash'
-            DENIED_TOOLS=""
-            ;;
-          *)
-            echo "::error::review-pantheon: unknown execution tier '$EXECUTION' (must be 'readonly' or 'trusted')"
-            exit 1
-            ;;
-        esac
-        echo "execution=$EXECUTION" >> "$GITHUB_OUTPUT"
-        echo "git_wrapper_path=$GIT_WRAPPER" >> "$GITHUB_OUTPUT"
-
-        if [ -z "$PERSONAS_PATH" ]; then
-          PERSONAS_DIR="$ACTION_PATH/agents"
-        else
-          # personas_path opts a consuming workflow into reading persona content from the
-          # TARGET repo instead of this action's own trusted checkout at $ACTION_PATH — that
-          # puts it in exactly the same PR-controlled-checkout trust boundary as
-          # REVIEW_RULES.md/DESIGN.md above (issue #6's class statement, DESIGN.md's "Security
-          # posture"): a fork PR's own head can edit a file at that path, and the working tree
-          # ($GITHUB_WORKSPACE) at review time IS that fork PR's content. Base-pinned the same
-          # way: resolve each of the five fixed persona names from the PR's BASE commit via
-          # pantheon_base_pinned_read (sourced above), into $RUNNER_TEMP, never $GITHUB_WORKSPACE.
-          # A persona absent at base (e.g. only introduced by this PR's own head) is simply not
-          # written — build_prompt.sh already fails loud per-agent on a missing persona file, the
-          # same behavior a bundled-personas install already has for an unsupported agent name.
-          # Routed through pantheon_base_pinned_read rather than a bare `git show` so a
-          # SYMLINKED custom persona (a real, legitimate pattern — e.g.
-          # `.github/custom-personas/artemis.md -> ../../agents/artemis.md`) resolves to its
-          # target's content instead of git show's raw link-target pathname on a mode-120000
-          # blob (round-2 Codex P2 finding on this repo's own PR #8, the same class this whole
-          # input closes). Its return codes are distinct: 2 is ordinary absence (this persona
-          # just isn't provided under personas_path, handled below the same as before); 1 is a
-          # REFUSED resolution (an escaping or pathologically deep symlink chain) and must never
-          # be silently treated as absence — it fails the whole run loud.
-          PERSONAS_DIR="$RUNNER_TEMP/pantheon-personas"
-          mkdir -p "$PERSONAS_DIR"
-          any_persona_resolved=false
-          for persona_name in artemis apollo socrates diogenes plato; do
-            persona_rc=0
-            pantheon_base_pinned_read "$BASE_SHA" "${PERSONAS_PATH}/${persona_name}.md" "$PERSONAS_DIR/${persona_name}.md" || persona_rc=$?
-            case "$persona_rc" in
-              0) any_persona_resolved=true ;;
-              1)
-                echo "::error::review-pantheon: refused to resolve persona '$persona_name' under personas_path '$PERSONAS_PATH' at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, a chain exceeding the depth bound, or a file git can't read)."
-                exit 1
-                ;;
-              *) rm -f "$PERSONAS_DIR/${persona_name}.md" ;;
-            esac
-          done
-          if [ "$any_persona_resolved" != "true" ]; then
-            echo "::error::review-pantheon: personas_path '$PERSONAS_PATH' has no persona file resolvable at the PR's base commit (${BASE_SHA}) — checked for artemis/apollo/socrates/diogenes/plato.md there. A file that exists only on this PR's own head is refused by design (base-pinning) — see DESIGN.md's 'Security posture'. If this is the PR that first adds these files, merge it via another path first, then personas_path will resolve normally on every PR after it."
-            exit 1
-          fi
-        fi
-        [ -d "$PERSONAS_DIR" ] || { echo "::error::review-pantheon: personas directory not found: $PERSONAS_DIR (check the personas_path input)"; exit 1; }
-        echo "personas_dir=$PERSONAS_DIR" >> "$GITHUB_OUTPUT"
-
-        # Rules/spec files are read from the PR's BASE commit via pantheon_base_pinned_read
-        # (sourced above; symlink-safe — see that file's header and issue #6's round-2 Codex P2
-        # finding), never the checked-out working tree — on a fork PR the working tree holds the
-        # PR author's own (attacker-controlled) head content, and a rules/spec file read from
-        # there would be prompt-injectable by whoever opened the PR. A file that only exists on
-        # head (the PR itself adds or edits it) is never read; if it's absent at base (return
-        # code 2 — ordinary absence), this falls back to omitting it — see DESIGN.md's "Security
-        # posture" — "Base-SHA-pinned context file reads" — and action/lib/build_prompt.sh's
-        # per-agent handling of rules_present/spec_present below for the loud-vs-silent
-        # distinction between the two. A REFUSED resolution (return code 1 — an escaping or
-        # pathologically deep symlink chain) is never folded into that same silent-absence path;
-        # it fails the whole run loud instead.
-        #
-        # Content travels to the build-prompt steps as a FILE PATH under $RUNNER_TEMP, never as
-        # an env var or a GITHUB_OUTPUT value carrying the raw content — a large base spec/rules
-        # file blew past the OS's per-step environment size limit ("Argument list too long")
-        # when it was passed as an env var, which killed the whole build-prompt step (and, since
-        # that step isn't continue-on-error, the entire gate run and its combined comment) before
-        # build_prompt.sh ever ran. A file has no such ceiling. Every downstream build-prompt
-        # step reads RULES_CONTENT_PATH/SPEC_CONTENT_PATH from this step's outputs and cats the
-        # file itself (action/lib/build_prompt.sh) — this is the only place in this repo that
-        # carries pinned file content across a GitHub Actions step boundary.
-        RULES_CONTENT_FILE="$RUNNER_TEMP/pantheon-rules-content.txt"
-        : > "$RULES_CONTENT_FILE"
-        rules_rc=0
-        if [ -n "$RULES_FILE" ]; then
-          pantheon_base_pinned_read "$BASE_SHA" "$RULES_FILE" "$RULES_CONTENT_FILE" || rules_rc=$?
-        else
-          rules_rc=2
-        fi
-        case "$rules_rc" in
-          0) echo "rules_present=true" >> "$GITHUB_OUTPUT" ;;
-          2) : > "$RULES_CONTENT_FILE"; echo "rules_present=false" >> "$GITHUB_OUTPUT" ;;
-          *)
-            echo "::error::review-pantheon: refused to resolve $RULES_FILE at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, a chain exceeding the depth bound, or a file git can't read)."
-            exit 1
-            ;;
-        esac
-        echo "rules_file=$RULES_FILE" >> "$GITHUB_OUTPUT"
-        echo "rules_content_path=$RULES_CONTENT_FILE" >> "$GITHUB_OUTPUT"
-
-        SPEC_CONTENT_FILE="$RUNNER_TEMP/pantheon-spec-content.txt"
-        : > "$SPEC_CONTENT_FILE"
-        spec_rc=0
-        if [ -n "$SPEC_FILE" ]; then
-          pantheon_base_pinned_read "$BASE_SHA" "$SPEC_FILE" "$SPEC_CONTENT_FILE" || spec_rc=$?
-        else
-          spec_rc=2
-        fi
-        case "$spec_rc" in
-          0) echo "spec_present=true" >> "$GITHUB_OUTPUT" ;;
-          2) : > "$SPEC_CONTENT_FILE"; echo "spec_present=false" >> "$GITHUB_OUTPUT" ;;
-          *)
-            echo "::error::review-pantheon: refused to resolve $SPEC_FILE at base $BASE_SHA — see the ::error:: line above (a symlink escaping the repository, a chain exceeding the depth bound, or a file git can't read)."
-            exit 1
-            ;;
-        esac
-        echo "spec_file=$SPEC_FILE" >> "$GITHUB_OUTPUT"
-        echo "spec_content_path=$SPEC_CONTENT_FILE" >> "$GITHUB_OUTPUT"
-
-        # The verdict-contract JSON schema (DESIGN.md's "Verdict contract") — structural only,
-        # deliberately NOT enforcing each agent's own verdict vocabulary here (that would be a
-        # SECOND copy of the vocab->color rule alongside `pantheon.verdict`, the one place that
-        # rule lives). One schema shared by every agent, computed once — DERIVED at runtime from
-        # `pantheon.providers.VERDICT_JSON_SCHEMA` (issue #32) rather than hand-copied here as a
-        # second string literal. There is now exactly ONE copy of the schema text in this repo —
-        # that module constant — so the two surfaces cannot drift apart; the byte-identity test
-        # #28 added now asserts this derivation actually runs and matches, instead of comparing
-        # two hand-maintained copies (tests/test_providers.py).
-        #
-        # The subshell `cd "$ACTION_PATH"` is load-bearing, not style (Codex P1 on this fix's own
-        # PR): `python3 -c` puts the CURRENT WORKING DIRECTORY at sys.path[0], AHEAD of anything
-        # PYTHONPATH supplies — and this step's cwd is the CONSUMING repo's checkout, so a PR
-        # committing a top-level `pantheon/providers.py` would have its copy imported instead of
-        # the trusted one: the same cwd-shadow class this file's header documents closing for the
-        # decider (which dodges it by absolute-script-path invocation). Pinning cwd to the
-        # action's own checkout makes sys.path[0] resolve against trusted content by
-        # construction; the cd is scoped to the command substitution and does not move the step.
-        JSON_SCHEMA="$(cd "$ACTION_PATH" && PYTHONPATH="$ACTION_PATH" python3 -c 'from pantheon.providers import VERDICT_JSON_SCHEMA; print(VERDICT_JSON_SCHEMA)')" || {
-          echo "::error::review-pantheon: failed to derive the verdict JSON schema from pantheon.providers.VERDICT_JSON_SCHEMA at $ACTION_PATH"
-          exit 1
-        }
-        if [ -z "$JSON_SCHEMA" ]; then
-          echo "::error::review-pantheon: derived JSON schema is empty — pantheon.providers.VERDICT_JSON_SCHEMA at $ACTION_PATH resolved to nothing"
-          exit 1
-        fi
-
-        # No model set (or a `vars.*` that resolved to nothing) means the CLI's own default, from the
-        # same constant and with the same pinned cwd as the schema above.
-        if [ -z "$MODEL" ]; then
-          MODEL="$(cd "$ACTION_PATH" && PYTHONPATH="$ACTION_PATH" python3 -c 'from pantheon.providers import DEFAULT_CLAUDE_MODEL; print(DEFAULT_CLAUDE_MODEL)')"
-        fi
-
-        # JSON_SCHEMA above contains only double quotes, never a single quote, so wrapping it
-        # in single quotes here (for the CLI arg) needs no further escaping. ALLOWED_TOOLS
-        # (computed above from the execution tier) never contains a double quote either.
-        #
-        # --permission-mode dontAsk (not left unset, which is what this action did before this
-        # fix): Claude Code's own docs are explicit that without it, a tool call matching
-        # --allowedTools still goes through a permission decision that nothing can answer outside
-        # an interactive terminal — `dontAsk` is documented as the mode for "locked-down CI and
-        # scripts": it auto-denies anything not pre-approved and never waits for input.
-        # Empirically confirmed the gap this closes: a live run of this action (no explicit
-        # --permission-mode, matching the pre-fix state) reported the wrapper's own invocation as
-        # unreachable while Claude Code's separate, unconditional built-in "read-only forms of
-        # git" allowance kept bare `git log`/`git diff` working regardless — see
-        # pantheon/execution.py's own module docstring for the fuller writeup (a real Apollo
-        # finding, from this PR's own self-review, on this exact composite action).
-        #
-        # NO --bare here, deliberately: it is empirically incompatible with --json-schema-driven
-        # structured output on THIS Action lane (a live self-hosted-gate run failed both agents to
-        # UNVERIFIED with `--json-schema was provided but Claude did not return
-        # structured_output`). DO NOT add --bare back here without first proving structured_output
-        # survives it in a live run — no assumption.
-        CLAUDE_ARGS="--allowedTools \"$ALLOWED_TOOLS\"
-        --permission-mode dontAsk
-        --json-schema '$JSON_SCHEMA'"
-        # Under readonly the rules above are the only ones that count: no permission rule, hook, MCP server
-        # or CLAUDE.md from the runner's user or from the repo joins them. The CLI's claude lane does the
-        # same (_READONLY_ISOLATION_FLAGS in pantheon/providers.py), except that claude-code-action reads
-        # an empty --setting-sources as "all of them". `local` is the narrowest it takes: only the
-        # checkout's own .claude/settings.local.json, a file git normally ignores. --settings carries the
-        # hook that refuses every command but the git wrapper.
-        if [ -n "$DENIED_TOOLS" ]; then
-          # On a pull request, claude-code-action puts the base branch's copy of that file in place. On any
-          # other event the checkout's own would load, so it has to go first.
-          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ -e "$GITHUB_WORKSPACE/.claude/settings.local.json" ]; then
-            echo "::error::review-pantheon: this branch commits .claude/settings.local.json, which a readonly review would load — remove it from the branch"
-            exit 1
-          fi
-          HOOK_SETTINGS_FILE="$RUNNER_TEMP/pantheon-hook-settings.json"
-          python3 "$ACTION_PATH/pantheon/execution.py" hook-settings "$ALLOWED_TOOLS" > "$HOOK_SETTINGS_FILE"
-          CLAUDE_ARGS="$CLAUDE_ARGS
-        --disallowedTools \"$DENIED_TOOLS\"
-        --tools \"Bash,Read,Grep,Glob\"
-        --setting-sources local
-        --strict-mcp-config
-        --settings \"$HOOK_SETTINGS_FILE\""
-        fi
-        CLAUDE_ARGS="$CLAUDE_ARGS
-        --model $MODEL"
-
-        delim="pantheon_$(openssl rand -hex 16)"
-        {
-          echo "claude_args<<$delim"
-          echo "$CLAUDE_ARGS"
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
-
-        # resolve_ok — written ONLY if every line above ran (set -euo pipefail means any earlier
-        # failure — a refused base-pinned read, an unknown execution tier — already exited this
-        # script before reaching here). Counsel mode's "Run <agent>" steps below gate their own
-        # launch on this being literally "true" (Codex P1): this step's own continue-on-error
-        # (set above, counsel-mode only) means a failure here does NOT stop the job, so without
-        # this flag a launch step whose `if:` only checks auth would still fire the provider on
-        # whatever partial/stale outputs (claude_args, personas_dir, rules_content_path) this
-        # step managed to write before failing — an incomplete or missing prompt context, not the
-        # all-UNVERIFIED degrade the fail-closed carve-out promises. See DESIGN.md's "counsel
-        # mode" section.
-        echo "resolve_ok=true" >> "$GITHUB_OUTPUT"
-
-    - name: Detect docs-only diff
-      id: docs-check
-      # Gated out of counsel mode entirely: this result only ever feeds apollo's docs-only skip
-      # (below), and apollo never runs in counsel mode (see the socrates/diogenes/plato section's
-      # own header comment) — and counsel mode's workflow_dispatch lane has no
-      # github.event.pull_request to diff from in the first place.
-      if: ${{ steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      shell: bash
-      env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      run: |
-        set -euo pipefail
-        docs_only=true
-        # The same check as pantheon/cli.py's _merge_base.
-        bases="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" | wc -l)" || true
-        if [ "$bases" -ne 1 ]; then
-          echo "::error::review-pantheon: this pull request has $((bases)) merge bases with its base branch, and a review needs exactly one. Merge the base branch into it. If the checkout step is shallow, set fetch-depth: 0."
-          exit 1
-        fi
-        # --no-renames lists both sides of a move, so docs-only means every path involved is docs.
-        changed="$(git diff --no-renames --ignore-submodules=none --name-only "${BASE_SHA}...${HEAD_SHA}")"
-        if [ -z "$changed" ]; then
-          docs_only=false
-        else
-          while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            case "$f" in
-              *.md|docs/*) ;;
-              *) docs_only=false ;;
-            esac
-          done <<< "$changed"
-          # A submodule is never docs, wherever it sits.
-          raw="$(git diff --raw --no-renames --ignore-submodules=none "${BASE_SHA}...${HEAD_SHA}")"
-          if grep -Eq '^:([0-7]+ )?160000 ' <<< "$raw"; then
-            docs_only=false
-          fi
-        fi
-        echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-
-    # -------------------------------------------------------------------------------------
-    # artemis — always eligible (no docs-only skip; that's Apollo's exception, see DESIGN.md)
-    # -------------------------------------------------------------------------------------
-    - name: Build prompt (artemis)
-      id: build-prompt-artemis
-      if: ${{ (contains(inputs.agents, 'artemis')) && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        PERSONAS_DIR: ${{ steps.resolve.outputs.personas_dir }}
-        REPO_NAME: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        PR_TITLE: ${{ github.event.pull_request.title }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        BASE_REF: ${{ github.event.pull_request.base.ref }}
-        RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
-        RULES_PRESENT: ${{ steps.resolve.outputs.rules_present }}
-        RULES_CONTENT_PATH: ${{ steps.resolve.outputs.rules_content_path }}
-        EXECUTION: ${{ steps.resolve.outputs.execution }}
-        GIT_WRAPPER_PATH: ${{ steps.resolve.outputs.git_wrapper_path }}
-      run: |
-        set -euo pipefail
-        PROMPT_FILE="$RUNNER_TEMP/artemis-prompt.md"
-        bash "$ACTION_PATH/action/lib/build_prompt.sh" artemis "$PERSONAS_DIR" "$PROMPT_FILE"
-        delim="pantheon_$(openssl rand -hex 16)"
-        {
-          echo "prompt<<$delim"
-          cat "$PROMPT_FILE"
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Run artemis
-      id: run-agent-artemis
-      if: ${{ (contains(inputs.agents, 'artemis')) && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      continue-on-error: true
-      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
-      env:
-        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
-      with:
-        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
-        anthropic_api_key: ${{ inputs.anthropic_api_key }}
-        github_token: ${{ inputs.github_token }}
-        prompt: ${{ steps.build-prompt-artemis.outputs.prompt }}
-        claude_args: ${{ steps.resolve.outputs.claude_args }}
-
-    - name: Save raw output (artemis)
-      id: save-raw-artemis
-      if: ${{ (contains(inputs.agents, 'artemis')) && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        RAW_OUTPUT: ${{ steps.run-agent-artemis.outputs.structured_output }}
-      run: printf '%s\n' "$RAW_OUTPUT" > "$RUNNER_TEMP/artemis-raw.txt"
-
-    - name: Decide verdict (artemis)
-      id: decide-artemis
-      if: ${{ (contains(inputs.agents, 'artemis')) && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        EXECUTION_FILE: ${{ steps.run-agent-artemis.outputs.execution_file }}
-      run: bash "$ACTION_PATH/action/lib/decide.sh" artemis
-
-    # -------------------------------------------------------------------------------------
-    # apollo — the docs-only exception: skips loudly instead of running (DESIGN.md)
-    # -------------------------------------------------------------------------------------
-    - name: Log docs-only skip (apollo)
-      if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only == 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      shell: bash
-      run: echo "::notice::docs-only diff — skipping apollo loudly (nothing but docs changed)."
-
-    - name: Build prompt (apollo)
-      id: build-prompt-apollo
-      if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only != 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        PERSONAS_DIR: ${{ steps.resolve.outputs.personas_dir }}
-        REPO_NAME: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        PR_TITLE: ${{ github.event.pull_request.title }}
-        PR_BODY: ${{ github.event.pull_request.body }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        BASE_REF: ${{ github.event.pull_request.base.ref }}
-        RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
-        RULES_PRESENT: ${{ steps.resolve.outputs.rules_present }}
-        RULES_CONTENT_PATH: ${{ steps.resolve.outputs.rules_content_path }}
-        EXECUTION: ${{ steps.resolve.outputs.execution }}
-        GIT_WRAPPER_PATH: ${{ steps.resolve.outputs.git_wrapper_path }}
-        SPEC_FILE: ${{ steps.resolve.outputs.spec_file }}
-        SPEC_PRESENT: ${{ steps.resolve.outputs.spec_present }}
-        SPEC_CONTENT_PATH: ${{ steps.resolve.outputs.spec_content_path }}
-      run: |
-        set -euo pipefail
-        PROMPT_FILE="$RUNNER_TEMP/apollo-prompt.md"
-        bash "$ACTION_PATH/action/lib/build_prompt.sh" apollo "$PERSONAS_DIR" "$PROMPT_FILE"
-        delim="pantheon_$(openssl rand -hex 16)"
-        {
-          echo "prompt<<$delim"
-          cat "$PROMPT_FILE"
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Run apollo
-      id: run-agent-apollo
-      if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only != 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      continue-on-error: true
-      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
-      env:
-        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
-      with:
-        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
-        anthropic_api_key: ${{ inputs.anthropic_api_key }}
-        github_token: ${{ inputs.github_token }}
-        prompt: ${{ steps.build-prompt-apollo.outputs.prompt }}
-        claude_args: ${{ steps.resolve.outputs.claude_args }}
-
-    - name: Save raw output (apollo)
-      id: save-raw-apollo
-      if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only != 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        RAW_OUTPUT: ${{ steps.run-agent-apollo.outputs.structured_output }}
-      run: printf '%s\n' "$RAW_OUTPUT" > "$RUNNER_TEMP/apollo-raw.txt"
-
-    - name: Decide verdict (apollo)
-      id: decide-apollo
-      if: ${{ (contains(inputs.agents, 'apollo') && steps.docs-check.outputs.docs_only != 'true') && steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        EXECUTION_FILE: ${{ steps.run-agent-apollo.outputs.execution_file }}
-      run: bash "$ACTION_PATH/action/lib/decide.sh" apollo
-
-    # -------------------------------------------------------------------------------------
-    # socrates / diogenes / plato — counsel agents. Not part of the default `agents` panel for
-    # GATE mode; there they only run when explicitly named in the `agents` input (see that
-    # input's own description for why running them as an enforcing gate leg is the exception,
-    # not the norm). COUNSEL mode (`mode: counsel`, issue #95) always forces exactly this trio
-    # — `agents` is ignored, mirroring the CLI's `pantheon counsel` subcommand, which is sugar
-    # for `gate --agents "socrates diogenes plato"` the same way.
-    #
-    # PR_NUMBER/PR_TITLE/BASE_SHA/HEAD_SHA/BASE_REF below are ternaries on `github.event_name`,
-    # not `inputs.mode` — a pull_request run (gate mode always; counsel mode's PR+label lane)
-    # resolves to exactly `github.event.pull_request.*`, byte-identical to before this input
-    # existed. Only a workflow_dispatch run (counsel-only — see the "Require an allowed trigger"
-    # step) takes the other branch, sourced from the "Resolve workflow_dispatch context" step.
-    # -------------------------------------------------------------------------------------
-    - name: Build prompt (socrates)
-      id: build-prompt-socrates
-      if: ${{ (contains(inputs.agents, 'socrates') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      # See the "Resolve gate configuration" step's own continue-on-error comment — same
-      # fail-closed-carve-out rationale, false (unchanged) for gate mode.
       continue-on-error: ${{ inputs.mode == 'counsel' }}
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        PERSONAS_DIR: ${{ steps.resolve.outputs.personas_dir }}
-        REPO_NAME: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
-        PR_TITLE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.pull_request.title }}
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
-        # POLICY_SHA — issue #102: the base-pinned "Pinned to ... (${POLICY_SHA})" messaging in
-        # build_prompt.sh must name the commit rules/spec were ACTUALLY read from (the "Resolve
-        # gate configuration" step's own BASE_SHA, which is policy_sha here — the default branch's
-        # tip), never BASE_SHA above (the merge-base, correct for the diff range only). For a
-        # pull_request run the two are identical (github.event.pull_request.base.sha), so this
-        # changes nothing there.
-        POLICY_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
-        BASE_REF: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_ref || github.event.pull_request.base.ref }}
-        RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
-        RULES_PRESENT: ${{ steps.resolve.outputs.rules_present }}
-        RULES_CONTENT_PATH: ${{ steps.resolve.outputs.rules_content_path }}
-        EXECUTION: ${{ steps.resolve.outputs.execution }}
-        GIT_WRAPPER_PATH: ${{ steps.resolve.outputs.git_wrapper_path }}
       run: |
         set -euo pipefail
-        PROMPT_FILE="$RUNNER_TEMP/socrates-prompt.md"
-        bash "$ACTION_PATH/action/lib/build_prompt.sh" socrates "$PERSONAS_DIR" "$PROMPT_FILE"
-        delim="pantheon_$(openssl rand -hex 16)"
-        {
-          echo "prompt<<$delim"
-          cat "$PROMPT_FILE"
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
-        # build_ok — see the "Resolve gate configuration" step's own resolve_ok comment; same
-        # reasoning, one step later in the pipeline (a missing persona or empty $PERSONAS_DIR
-        # from an upstream resolve failure fails build_prompt.sh's own `[ -f "$PERSONA" ]` check
-        # above, so this line is unreached and "Run socrates" below stays gated off).
-        echo "build_ok=true" >> "$GITHUB_OUTPUT"
+        CLAUDE="$(python3 -I "$ACTION_PATH/pantheon/claude_install.py" "$RUNNER_TEMP/pantheon-claude")"
+        echo "claude=$CLAUDE" >> "$GITHUB_OUTPUT"
 
-    - name: Run socrates
-      id: run-agent-socrates
-      if: ${{ (contains(inputs.agents, 'socrates') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-socrates.outputs.build_ok == 'true' }}
-      continue-on-error: true
-      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
-      env:
-        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
-      with:
-        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
-        anthropic_api_key: ${{ inputs.anthropic_api_key }}
-        github_token: ${{ inputs.github_token }}
-        prompt: ${{ steps.build-prompt-socrates.outputs.prompt }}
-        claude_args: ${{ steps.resolve.outputs.claude_args }}
-
-    - name: Save raw output (socrates)
-      id: save-raw-socrates
-      if: ${{ (contains(inputs.agents, 'socrates') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        RAW_OUTPUT: ${{ steps.run-agent-socrates.outputs.structured_output }}
-      run: printf '%s\n' "$RAW_OUTPUT" > "$RUNNER_TEMP/socrates-raw.txt"
-
-    - name: Decide verdict (socrates)
-      id: decide-socrates
-      if: ${{ (contains(inputs.agents, 'socrates') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
-        EXECUTION_FILE: ${{ steps.run-agent-socrates.outputs.execution_file }}
-      run: bash "$ACTION_PATH/action/lib/decide.sh" socrates
-
-    - name: Build prompt (diogenes)
-      id: build-prompt-diogenes
-      if: ${{ (contains(inputs.agents, 'diogenes') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: ${{ inputs.mode == 'counsel' }}
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        PERSONAS_DIR: ${{ steps.resolve.outputs.personas_dir }}
-        REPO_NAME: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
-        PR_TITLE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.pull_request.title }}
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
-        # POLICY_SHA — issue #102: the base-pinned "Pinned to ... (${POLICY_SHA})" messaging in
-        # build_prompt.sh must name the commit rules/spec were ACTUALLY read from (the "Resolve
-        # gate configuration" step's own BASE_SHA, which is policy_sha here — the default branch's
-        # tip), never BASE_SHA above (the merge-base, correct for the diff range only). For a
-        # pull_request run the two are identical (github.event.pull_request.base.sha), so this
-        # changes nothing there.
-        POLICY_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
-        BASE_REF: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_ref || github.event.pull_request.base.ref }}
-        RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
-        RULES_PRESENT: ${{ steps.resolve.outputs.rules_present }}
-        RULES_CONTENT_PATH: ${{ steps.resolve.outputs.rules_content_path }}
-        EXECUTION: ${{ steps.resolve.outputs.execution }}
-        GIT_WRAPPER_PATH: ${{ steps.resolve.outputs.git_wrapper_path }}
-      run: |
-        set -euo pipefail
-        PROMPT_FILE="$RUNNER_TEMP/diogenes-prompt.md"
-        bash "$ACTION_PATH/action/lib/build_prompt.sh" diogenes "$PERSONAS_DIR" "$PROMPT_FILE"
-        delim="pantheon_$(openssl rand -hex 16)"
-        {
-          echo "prompt<<$delim"
-          cat "$PROMPT_FILE"
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
-        # build_ok — see the "Resolve gate configuration" step's own resolve_ok comment.
-        echo "build_ok=true" >> "$GITHUB_OUTPUT"
-
-    - name: Run diogenes
-      id: run-agent-diogenes
-      if: ${{ (contains(inputs.agents, 'diogenes') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-diogenes.outputs.build_ok == 'true' }}
-      continue-on-error: true
-      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
-      env:
-        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
-      with:
-        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
-        anthropic_api_key: ${{ inputs.anthropic_api_key }}
-        github_token: ${{ inputs.github_token }}
-        prompt: ${{ steps.build-prompt-diogenes.outputs.prompt }}
-        claude_args: ${{ steps.resolve.outputs.claude_args }}
-
-    - name: Save raw output (diogenes)
-      id: save-raw-diogenes
-      if: ${{ (contains(inputs.agents, 'diogenes') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        RAW_OUTPUT: ${{ steps.run-agent-diogenes.outputs.structured_output }}
-      run: printf '%s\n' "$RAW_OUTPUT" > "$RUNNER_TEMP/diogenes-raw.txt"
-
-    - name: Decide verdict (diogenes)
-      id: decide-diogenes
-      if: ${{ (contains(inputs.agents, 'diogenes') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
-        EXECUTION_FILE: ${{ steps.run-agent-diogenes.outputs.execution_file }}
-      run: bash "$ACTION_PATH/action/lib/decide.sh" diogenes
-
-    - name: Build prompt (plato)
-      id: build-prompt-plato
-      if: ${{ (contains(inputs.agents, 'plato') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: ${{ inputs.mode == 'counsel' }}
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        PERSONAS_DIR: ${{ steps.resolve.outputs.personas_dir }}
-        REPO_NAME: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
-        PR_TITLE: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.event.pull_request.title }}
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
-        # POLICY_SHA — issue #102: the base-pinned "Pinned to ... (${POLICY_SHA})" messaging in
-        # build_prompt.sh must name the commit rules/spec were ACTUALLY read from (the "Resolve
-        # gate configuration" step's own BASE_SHA, which is policy_sha here — the default branch's
-        # tip), never BASE_SHA above (the merge-base, correct for the diff range only). For a
-        # pull_request run the two are identical (github.event.pull_request.base.sha), so this
-        # changes nothing there.
-        POLICY_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.policy_sha || github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
-        BASE_REF: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_ref || github.event.pull_request.base.ref }}
-        RULES_FILE: ${{ steps.resolve.outputs.rules_file }}
-        RULES_PRESENT: ${{ steps.resolve.outputs.rules_present }}
-        RULES_CONTENT_PATH: ${{ steps.resolve.outputs.rules_content_path }}
-        EXECUTION: ${{ steps.resolve.outputs.execution }}
-        GIT_WRAPPER_PATH: ${{ steps.resolve.outputs.git_wrapper_path }}
-      run: |
-        set -euo pipefail
-        PROMPT_FILE="$RUNNER_TEMP/plato-prompt.md"
-        bash "$ACTION_PATH/action/lib/build_prompt.sh" plato "$PERSONAS_DIR" "$PROMPT_FILE"
-        delim="pantheon_$(openssl rand -hex 16)"
-        {
-          echo "prompt<<$delim"
-          cat "$PROMPT_FILE"
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
-        # build_ok — see the "Resolve gate configuration" step's own resolve_ok comment.
-        echo "build_ok=true" >> "$GITHUB_OUTPUT"
-
-    - name: Run plato
-      id: run-agent-plato
-      if: ${{ (contains(inputs.agents, 'plato') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' && steps.resolve.outputs.resolve_ok == 'true' && steps.build-prompt-plato.outputs.build_ok == 'true' }}
-      continue-on-error: true
-      uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298 — https://github.com/anthropics/claude-code-action/releases/tag/v1.0.298
-      env:
-        CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" # prompt text stays text
-      with:
-        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
-        anthropic_api_key: ${{ inputs.anthropic_api_key }}
-        github_token: ${{ inputs.github_token }}
-        prompt: ${{ steps.build-prompt-plato.outputs.prompt }}
-        claude_args: ${{ steps.resolve.outputs.claude_args }}
-
-    - name: Save raw output (plato)
-      id: save-raw-plato
-      if: ${{ (contains(inputs.agents, 'plato') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        RAW_OUTPUT: ${{ steps.run-agent-plato.outputs.structured_output }}
-      run: printf '%s\n' "$RAW_OUTPUT" > "$RUNNER_TEMP/plato-raw.txt"
-
-    - name: Decide verdict (plato)
-      id: decide-plato
-      if: ${{ (contains(inputs.agents, 'plato') || inputs.mode == 'counsel') && steps.auth.outputs.gated != 'false' }}
-      continue-on-error: true
-      shell: bash
-      env:
-        ACTION_PATH: ${{ github.action_path }}
-        BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.base_sha || github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
-        EXECUTION_FILE: ${{ steps.run-agent-plato.outputs.execution_file }}
-      run: bash "$ACTION_PATH/action/lib/decide.sh" plato
-
-    # -------------------------------------------------------------------------------------
-    # Combine + enforce — runs regardless of which/whether prior steps failed, because every
-    # step above that CAN fail by design (a red/unverified verdict, a provider error) carries
-    # `continue-on-error: true`, so none of them ever mark this composite action itself
-    # failed. Nothing here needs `if: always()` as a result — see this file's header comment
-    # on why that's a deliberate choice, not an oversight.
-    # -------------------------------------------------------------------------------------
-    - name: Build and post combined comment
-      id: combine
+    # No GitHub token in this step. What the pull request says reaches it through the event file, never
+    # through an expression in this one.
+    - name: Review
+      id: review
       if: ${{ steps.auth.outputs.gated != 'false' }}
-      # See the "Resolve gate configuration" step's own continue-on-error comment. In practice
-      # combine_verdicts.sh has no exit-nonzero path of its own (`set -uo pipefail`, no `set -e`,
-      # no explicit `exit 1`) — this is belt-and-suspenders for a future change to that script,
-      # not a currently-load-bearing carve-out.
       continue-on-error: ${{ inputs.mode == 'counsel' }}
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        # No PR exists under workflow_dispatch (counsel mode only) — combine_verdicts.sh already
-        # treats an empty PR_NUMBER as "nothing to post to", printing the comment to the job log
-        # instead (its own `${PR_NUMBER:-}` check), the identical behavior `pantheon counsel
-        # --branch` has always had on the CLI side for the same reason.
-        PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && '' || github.event.pull_request.number }}
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude_code_oauth_token }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic_api_key }}
+        PANTHEON_CLAUDE: ${{ steps.install.outputs.claude }}
+        PANTHEON_MODE: ${{ inputs.mode }}
+        PANTHEON_AGENTS: ${{ inputs.agents }}
+        PANTHEON_PERSONAS_PATH: ${{ inputs.personas_path }}
+        PANTHEON_RULES_FILE: ${{ inputs.rules_file }}
+        PANTHEON_SPEC_FILE: ${{ inputs.spec_file }}
+        PANTHEON_MODEL: ${{ inputs.model }}
+        PANTHEON_EXECUTION: ${{ inputs.execution }}
+      run: python3 -I "$ACTION_PATH/pantheon/action.py"
+
+    - name: Post the comment
+      if: ${{ steps.auth.outputs.gated != 'false' && steps.review.outputs.comment_file != '' }}
+      continue-on-error: ${{ inputs.mode == 'counsel' }}
+      shell: bash
+      env:
         GH_TOKEN: ${{ github.token }}
-        # REDACTION-ONLY — pantheon.render never uses this to authenticate anything; it exists
-        # solely so its literal-value credential pass (pantheon.render._redact_credentials) can
-        # SEE the token a reviewer step actually held. Every `Run <agent>` step above hands the
-        # reviewer model the `github_token` input (e.g. the "Run plato" step's own `with:` block,
-        # a few lines up), but THIS step only received
-        # `${{ github.token }}` as GH_TOKEN above — the two are the same value under the default
-        # setup, which is exactly why this was missed, but a consumer workflow that overrides the
-        # `github_token` input (a GitHub App installation token, a PAT, a GHES token) hands the
-        # reviewer a DIFFERENT token than this step could see, and a literal-value redaction pass
-        # can only ever redact a value that is present in ITS OWN process environment. This looks
-        # backwards at a glance — a secret deliberately injected into a step whose whole job is
-        # producing PUBLIC output — but it is the fix, not the hole: it is read exactly once, by
-        # the redaction pass, and is never itself written to the comment. Do not remove this
-        # thinking it is unused or redundant with GH_TOKEN above; removing it silently reopens the
-        # gap where an overridden reviewer token can never be literally redacted (Codex P1, PR
-        # #75) — see pantheon/render.py's _CREDENTIAL_ENV_KEYS comment on
-        # PANTHEON_REVIEWER_GITHUB_TOKEN for the redactor-side half of this fix.
-        PANTHEON_REVIEWER_GITHUB_TOKEN: ${{ inputs.github_token }}
-        HEAD_SHA: ${{ github.event_name == 'workflow_dispatch' && steps.wd-context.outputs.head_sha || github.event.pull_request.head.sha }}
+        COMMENT_FILE: ${{ steps.review.outputs.comment_file }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
         POST_COMMENT: ${{ inputs.post_comment }}
-        MODE: ${{ inputs.mode }}
-        APOLLO_DOCS_SKIPPED: ${{ steps.docs-check.outputs.docs_only }}
-        ARTEMIS_COLOR: ${{ steps.decide-artemis.outputs.color }}
-        ARTEMIS_VERDICT: ${{ steps.decide-artemis.outputs.verdict }}
-        ARTEMIS_TOP: ${{ steps.decide-artemis.outputs.top_finding }}
-        ARTEMIS_FINDINGS: ${{ steps.decide-artemis.outputs.findings_json }}
-        ARTEMIS_INVARIANT: ${{ steps.decide-artemis.outputs.invariant_fired }}
-        ARTEMIS_REASON: ${{ steps.decide-artemis.outputs.reason }}
-        APOLLO_COLOR: ${{ steps.decide-apollo.outputs.color }}
-        APOLLO_VERDICT: ${{ steps.decide-apollo.outputs.verdict }}
-        APOLLO_TOP: ${{ steps.decide-apollo.outputs.top_finding }}
-        APOLLO_FINDINGS: ${{ steps.decide-apollo.outputs.findings_json }}
-        APOLLO_INVARIANT: ${{ steps.decide-apollo.outputs.invariant_fired }}
-        APOLLO_REASON: ${{ steps.decide-apollo.outputs.reason }}
-        SOCRATES_COLOR: ${{ steps.decide-socrates.outputs.color }}
-        SOCRATES_VERDICT: ${{ steps.decide-socrates.outputs.verdict }}
-        SOCRATES_TOP: ${{ steps.decide-socrates.outputs.top_finding }}
-        SOCRATES_FINDINGS: ${{ steps.decide-socrates.outputs.findings_json }}
-        SOCRATES_INVARIANT: ${{ steps.decide-socrates.outputs.invariant_fired }}
-        SOCRATES_REASON: ${{ steps.decide-socrates.outputs.reason }}
-        DIOGENES_COLOR: ${{ steps.decide-diogenes.outputs.color }}
-        DIOGENES_VERDICT: ${{ steps.decide-diogenes.outputs.verdict }}
-        DIOGENES_TOP: ${{ steps.decide-diogenes.outputs.top_finding }}
-        DIOGENES_FINDINGS: ${{ steps.decide-diogenes.outputs.findings_json }}
-        DIOGENES_INVARIANT: ${{ steps.decide-diogenes.outputs.invariant_fired }}
-        DIOGENES_REASON: ${{ steps.decide-diogenes.outputs.reason }}
-        PLATO_COLOR: ${{ steps.decide-plato.outputs.color }}
-        PLATO_VERDICT: ${{ steps.decide-plato.outputs.verdict }}
-        PLATO_TOP: ${{ steps.decide-plato.outputs.top_finding }}
-        PLATO_FINDINGS: ${{ steps.decide-plato.outputs.findings_json }}
-        PLATO_INVARIANT: ${{ steps.decide-plato.outputs.invariant_fired }}
-        PLATO_REASON: ${{ steps.decide-plato.outputs.reason }}
-        # "socrates diogenes plato" is a literal, not a reference to the `agents` input — counsel
-        # mode always runs exactly that trio (see the socrates/diogenes/plato section's header
-        # comment above) regardless of what `agents` holds, mirroring `pantheon counsel`'s own
-        # forced-agents behavior on the CLI side (COUNSEL_AGENTS in pantheon/cli.py).
-        AGENTS: ${{ inputs.mode == 'counsel' && 'socrates diogenes plato' || inputs.agents }}
-      run: bash "$ACTION_PATH/action/lib/combine_verdicts.sh" "$AGENTS"
+      run: |
+        set -euo pipefail
+        if [ -z "$PR_NUMBER" ]; then
+          cat "$COMMENT_FILE" >> "$GITHUB_STEP_SUMMARY"
+        elif [ "$POST_COMMENT" = "true" ]; then
+          gh pr comment "$PR_NUMBER" --body-file "$COMMENT_FILE" \
+            || echo "::warning::review-pantheon: could not post the comment. The result still counts, and the comment is in the log of the Review step."
+        else
+          echo "::notice::review-pantheon: post_comment is false, so the comment is only in the log of the Review step."
+        fi
 
     - name: Enforce gate result
       if: ${{ steps.auth.outputs.gated != 'false' && inputs.mode != 'counsel' }}
       shell: bash
       env:
-        OVERALL_COLOR: ${{ steps.combine.outputs.overall_color }}
+        COLOR: ${{ steps.review.outputs.color }}
       run: |
         set -euo pipefail
-        case "$OVERALL_COLOR" in
+        case "$COLOR" in
           green|yellow) exit 0 ;;
-          red) echo "::error::review-pantheon: blocked (a gate agent returned a red verdict, or the blocker invariant fired)"; exit 1 ;;
-          *) echo "::error::review-pantheon: NOT GATED (unverified result) — fail-closed, not a pass"; exit 1 ;;
+          red) echo "::error::review-pantheon: blocked (an agent returned a red verdict or a blocker finding)"; exit 1 ;;
+          *) echo "::error::review-pantheon: NOT GATED (no verified result), so this is not a pass"; exit 1 ;;
         esac
 
-    # The fail-closed carve-out (issue #95): counsel is advisory, never enforcing — this step
-    # NEVER exits nonzero, whatever OVERALL_COLOR says, and is the only "enforcement" counsel
-    # mode gets. `continue-on-error: true` unconditionally (not the `${{ inputs.mode ==
-    # 'counsel' }}` ternary used above) because this step only ever RUNS in counsel mode — it
-    # is pure belt-and-suspenders alongside the script's own unconditional `exit 0`, for the
-    # same reason the combine step's comment above gives.
     - name: Counsel result (advisory — never fails this job)
       if: ${{ steps.auth.outputs.gated != 'false' && inputs.mode == 'counsel' }}
       continue-on-error: true
       shell: bash
       env:
-        OVERALL_COLOR: ${{ steps.combine.outputs.overall_color }}
+        COLOR: ${{ steps.review.outputs.color }}
       run: |
-        echo "::notice::review-pantheon counsel: overall signal '${OVERALL_COLOR:-unverified}' — advisory only, this check never fails on it."
-        exit 0
+        echo "::notice::review-pantheon counsel: overall signal '${COLOR:-unverified}'. Advice only, so this check never fails on it."

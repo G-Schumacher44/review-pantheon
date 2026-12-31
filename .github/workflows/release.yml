@@ -178,21 +178,6 @@ jobs:
       - name: Run install.sh fixture tests
         run: bash tests/test-install.sh
 
-      - name: Run prompt-assembly fixture tests (pantheon.cli)
-        run: bash tests/test-prompt-assembly-python.sh
-
-      - name: Run state-persistence fixture tests (pantheon.state)
-        run: bash tests/test-state-persistence-python.sh
-
-      - name: Run git-readonly-wrapper fixture tests (pantheon.execution)
-        run: bash tests/test-git-readonly-wrapper.sh
-
-      - name: Run execution-tier fixture tests (pantheon.execution)
-        run: bash tests/test-execution-tier-python.sh
-
-      - name: Run action/lib execution-context-note fixture tests (cwd-shadow-import resistance)
-        run: bash tests/test-action-lib-execution-note.sh
-
       - name: Run bootstrap release/checksum fixture tests
         run: bash tests/test-bootstrap-release.sh
 

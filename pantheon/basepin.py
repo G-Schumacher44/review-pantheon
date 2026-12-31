@@ -35,8 +35,8 @@ boolean):
      silent-skip behavior, unchanged.
   1  REFUSED — a symlink in the chain resolves outside the repository root, has an absolute
      target, or the chain exceeds the depth bound (a cycle, or a deliberately pathological
-     chain), or git can't read the base commit or a file it lists there. NEVER equivalent to
-     absence: a caller must fail the whole run loud on this code.
+     chain), or git could not read what it lists. NEVER equivalent to absence: a caller
+     must fail the whole run loud on this code.
 
 Issue #10's trailing-slash item, closed here (not just tracked): the bash original's component
 walk operates on the CALLER-SUPPLIED path verbatim, without first collapsing redundant
@@ -52,15 +52,7 @@ original only ever normalized a *resolved symlink target*, never the caller's ow
 this is a genuine behavioral closure of issue #10's cited class, not a restatement of the
 existing symlink-target normalization.
 
-Every ``git`` call below goes through ``pantheon.execution.run_git()`` — the same constructed-
-clean-environment, GLOBAL_OVERRIDES-carrying core the readonly wrapper uses (see
-``pantheon.execution``'s module docstring) — even though ``ls-tree`` is not on that wrapper's
-four-subcommand allowlist. This module is trusted, CLI-internal plumbing (not the persona-facing
-Bash-tool surface the wrapper's argv gate exists to constrain), so it calls ``git`` directly
-through the shared hardened core rather than through ``run_readonly_wrapper()``'s argv gate —
-same environment discipline, no subcommand restriction, exactly mirroring how the retired bash
-CLI's `pantheon-base-pin.sh` (removed in #29) called ``git -C <repo_dir> ls-tree``/``show``
-directly rather than routing through its `pantheon-git-readonly.sh` counterpart.
+Every ``git`` call goes through ``pantheon.git.output()``, which says what that protects against.
 """
 
 from __future__ import annotations
@@ -68,7 +60,7 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
-from pantheon import execution
+from pantheon import git
 
 __all__ = [
     "REFUSED",
@@ -92,6 +84,7 @@ class BasePinnedReadResult:
     status: int  # OK (0) / REFUSED (1) / ABSENT (2)
     content: bytes | None = None
     error: str | None = None
+    path: str | None = None  # when OK: where the content is, past any symbolic links
 
 
 def normalize_repo_path(path: str) -> str | None:
@@ -123,30 +116,13 @@ def normalize_repo_path(path: str) -> str | None:
     return "/".join(out)
 
 
-class _Unreadable(Exception):
-    """Git failed, which says nothing about whether the file is there."""
-
-
 def _ls_tree_mode(base_sha: str, path: str, repo_dir: str) -> str | None:
-    result = execution.run_git(["ls-tree", base_sha, "--", path], cwd=repo_dir)
-    if result.returncode != 0:
-        raise _Unreadable(f"git could not list '{path}' at base {base_sha}")
-    line = result.stdout.decode("utf-8", errors="replace").strip()
+    listed = git.output(["ls-tree", base_sha, "--", path], cwd=repo_dir)
+    line = listed.decode("utf-8", errors="replace").strip()
     if not line:
         return None
     # `<mode> <type> <sha>\t<name>` — the mode is the first whitespace-delimited field.
     return line.split()[0] if line.split() else None
-
-
-def _show(base_sha: str, path: str, repo_dir: str) -> bytes:
-    """The bytes of a file that git lists at ``base_sha``. ``--`` ends the revisions."""
-    result = execution.run_git(["show", "--no-textconv", f"{base_sha}:{path}", "--"], cwd=repo_dir)
-    if result.returncode != 0:
-        raise _Unreadable(
-            f"git could not read '{path}' at base {base_sha}. In a partial clone, "
-            f"`git show {base_sha}:{path}` fetches it"
-        )
-    return result.stdout
 
 
 def _walk_prefix_mode(base_sha: str, cur: str, repo_dir: str) -> tuple[str | None, str | None, str | None, bool]:
@@ -170,20 +146,20 @@ def _walk_prefix_mode(base_sha: str, cur: str, repo_dir: str) -> tuple[str | Non
 
 
 def base_pinned_read(base_sha: str, path: str, repo_dir: str = ".") -> BasePinnedReadResult:
+    """:func:`_resolve_and_read`, with a git that fails counted as a refusal. A file that git lists and can't
+    read, as in a partial clone, is not an absent one."""
+    try:
+        return _resolve_and_read(base_sha, path, repo_dir)
+    except git.GitError as e:
+        return BasePinnedReadResult(status=REFUSED, error=f"pantheon: could not read '{path}' at base {base_sha}: {e}")
+
+
+def _resolve_and_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedReadResult:
     """See this module's docstring for the full contract and return-code meanings. <repo_dir>
-    defaults to "." — every git call is routed through pantheon.execution.run_git(cwd=repo_dir),
+    defaults to "." — every git call is routed through pantheon.git.run_git(cwd=repo_dir),
     not an implicit process cwd, so behavior doesn't depend on whether the caller has already
     chdir'd into the target repo.
     """
-    try:
-        return _base_pinned_read(base_sha, path, repo_dir)
-    except _Unreadable as e:
-        msg = f"pantheon: {e} — refusing to go on as if it were absent."
-        print(f"::error::{msg}", file=sys.stderr)
-        return BasePinnedReadResult(status=REFUSED, error=msg)
-
-
-def _base_pinned_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedReadResult:
     normalized = normalize_repo_path(path)
     if normalized is None:
         # An unresolvable REQUESTED path (absolute, empty, climbs above root, or fully collapses
@@ -216,7 +192,8 @@ def _base_pinned_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedRead
             # No symlink anywhere along the path — every component was a plain tree/blob, and
             # prefix == cur (the walk consumed the whole path). `mode` is the leaf's own mode.
             if mode in ("100644", "100755"):
-                return BasePinnedReadResult(status=OK, content=_show(base_sha, cur, repo_dir))
+                content = git.output(["show", f"{base_sha}:{cur}", "--"], cwd=repo_dir)
+                return BasePinnedReadResult(status=OK, content=content, path=cur)
             # A tree (040000), gitlink/submodule (160000), or any other mode at the LEAF
             # position isn't readable content — treated as ordinary absence.
             return BasePinnedReadResult(
@@ -228,7 +205,7 @@ def _base_pinned_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedRead
         # whatever path (possibly empty) still follows it. Resolve `prefix` — target relative to
         # the symlink's OWN directory, normalized, refused if it escapes the repo root — then
         # substitute and restart.
-        raw_target = _show(base_sha, prefix, repo_dir)
+        link = git.output(["show", f"{base_sha}:{prefix}", "--"], cwd=repo_dir)
         # surrogateescape, never "replace": a tracked symlink's target bytes are a real repo-tree
         # PATH COMPONENT this function goes on to `git ls-tree`/`show` again (via cur/prefix in
         # the next loop iteration) — losing bytes here (errors="replace" collapses any
@@ -240,7 +217,7 @@ def _base_pinned_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedRead
         # later passed to run_git() as part of a path — no other call site in this module decodes
         # a value that flows back into a subsequent git argv, so this is the only site that needs
         # this.
-        target = raw_target.decode("utf-8", errors="surrogateescape").rstrip("\n")
+        target = link.decode("utf-8", errors="surrogateescape").rstrip("\n")
 
         if target.startswith("/"):
             msg = (
@@ -268,15 +245,13 @@ def _base_pinned_read(base_sha: str, path: str, repo_dir: str) -> BasePinnedRead
 
 
 # ---------------------------------------------------------------------------------------------
-# CLI — subcommand-dispatch shape mirroring pantheon.execution's "wrapper" CLI, for
-# tests/test-base-pinned-read.sh's Python-native black-box equivalent:
+# CLI, for tests/test-base-pinned-read-python.sh:
 #
 #   python -m pantheon.basepin read <base-sha> <path> <dest-file> [repo-dir]
-#     — mirrors the retired bash CLI's `pantheon-base-pin.sh` (removed in #29) —
-#       `pantheon_base_pinned_read` — contract exactly: writes resolved content to <dest-file>,
+#     — writes resolved content to <dest-file>,
 #       exits 0/1/2 (see this module's docstring).
 #   python -m pantheon.basepin normalize <path>
-#     — mirrors `pantheon_normalize_repo_path`: prints the normalized path and exits 0 on
+#     — prints the normalized path and exits 0 on
 #       success, prints nothing and exits 1 on refusal.
 # ---------------------------------------------------------------------------------------------
 

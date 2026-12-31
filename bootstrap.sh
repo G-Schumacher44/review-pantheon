@@ -7,8 +7,7 @@
 # install.sh vendors review-pantheon's files INTO a target repo (so its CI checkout can see
 # them). This script is the other lane: it installs the `pantheon` package (a Python venv)
 # somewhere on your machine ONCE — no footprint in any target repo — and you point PATH at it.
-# From then on, `pantheon gate --pr <n>` works from inside any repo with a gh-authenticated
-# remote. It does not touch your shell rc file; it prints the one line you add yourself.
+# From then on, `pantheon gate --branch` works from inside any repo. It does not touch your shell rc file; it prints the one line you add yourself.
 #
 # Two ways to run this:
 #   1. From a local checkout:  ./bootstrap.sh [--prefix ...]
@@ -376,14 +375,7 @@ main() {
   #      helper file this script needs to ship or source; bootstrap.sh is still one file.
   #   3. Isolation. A venv's own site-packages can't collide with, or be shadowed by, whatever
   #      else is already on this machine's --user site (a DIFFERENT review-pantheon version
-  #      installed globally, an unrelated package also named oddly) — the same "fixed, isolated
-  #      location" property TRUSTED_GIT_DIRS/pantheon.execution's own console-script resolution
-  #      already lean on elsewhere in this port.
-  #
-  # `pantheon-git-readonly`'s own console-script resolution (pantheon.execution.
-  # resolve_console_script) finds this venv's console scripts correctly out of the box — they
-  # land in $PREFIX/venv/bin, adjacent to that venv's own `python3`, the FIRST (and most common)
-  # of the two fixed locations that function checks (see its own docstring, issue #21 P1).
+  #      installed globally, an unrelated package also named oddly).
   #
   # Idempotent by construction, not by this script's own cmp-and-skip logic: `python3 -m venv`
   # on an existing venv directory reuses/repairs it rather than erroring, and `pip install`
@@ -408,13 +400,11 @@ Add it to your PATH (this script does not edit your shell rc for you):
 
   export PATH="$PREFIX/venv/bin:\$PATH"
 
-Then, from inside any repo with a gh-authenticated remote:
+Then, on a branch with commits of its own, in any repo:
 
-  pantheon gate --pr <number> --dry-run
+  pantheon gate --branch --dry-run
 
-That runs entirely offline of any provider — it fetches real PR metadata, builds the real
-prompts, and prints the would-be provider command and comment without calling a model or
-posting anything. See docs/SETUP.md in review-pantheon for the full walkthrough.
+That does everything short of calling a model. See docs/SETUP.md in review-pantheon for the full walkthrough.
 
 Note: gate.conf and REVIEW_RULES.md are read from the TARGET repo you run pantheon gate in, not
 from $PREFIX — copy gate.conf.example there yourself if you want non-default settings.

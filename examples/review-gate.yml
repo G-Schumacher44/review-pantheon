@@ -35,14 +35,9 @@ jobs:
       - uses: G-Schumacher44/review-pantheon@v1
         with:
           # Set exactly one of these two — it fails loud otherwise. No Bedrock/Vertex/Foundry/
-          # OIDC passthrough here; see docs/SETUP.md's Way C if you need pure cloud-provider auth.
+          # OIDC sign-in: the action doesn't support them. The CLI takes Bedrock and Vertex.
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           # The two settings most repos touch. Both lines show the defaults.
           model: opus # opus reviews best; sonnet costs less and misses more
           spec_file: DESIGN.md # the doc Apollo holds every PR to, read from the base branch
-          # execution: trusted   # DANGER: grants every agent full Bash instead of the default
-          #                      # read-only git allowlist (diff/show/log/status). Own-repo/
-          #                      # trusted-author use only — never for reviewing a fork PR you
-          #                      # don't control. Default is "readonly"; leave this commented
-          #                      # out unless you have a specific reason to change it.

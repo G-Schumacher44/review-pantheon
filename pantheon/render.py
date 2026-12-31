@@ -1,24 +1,12 @@
 """pantheon.render — the combined-PR-comment renderer.
 
-Ports the retired bash CLI's ``render_comment.sh`` (removed in #29) — the ONE bash implementation
-shared by ``review-gate`` and ``action/lib/combine_verdicts.sh`` (see DESIGN.md's "Combined PR
-comment" section) — to Python. Byte-identical OUTPUT to the bash renderer for identical inputs
-was the bar the Slice-2 charter set for this module. A hand-synced inline copy used to live in
-the vendored ``action/review.yml`` as a separate, pre-existing surface this port never touched;
-issue #36 deleted that copy, leaving this module and ``action/lib/combine_verdicts.sh`` as the
-only two.
-
-Two public entry points, mirroring the bash file's contract exactly:
+Two public entry points:
 
   overall_color(colors)                         -> "green" | "yellow" | "red" | "unverified"
   render_comment(head_sha, agents, agent_data)   -> the full comment markdown, as one string
 
-``agent_data`` is a mapping of agent name -> :class:`AgentRenderData`, replacing the bash
-contract's per-agent env-var convention (``<NAME>_COLOR``, ``<NAME>_VERDICT``, ``<NAME>_TOP``,
-``<NAME>_FINDINGS``, ``<NAME>_INVARIANT``, ``<NAME>_REASON``) with an explicit structure — Python
-has no need for bash's ``${!var}`` indirection trick. :func:`render_from_env` reconstructs that
-same env-var contract for callers (and the migration-exam harness, and eventually ``pantheon.cli``)
-that still want to drive this module the way the bash version is driven today.
+``agent_data`` is a mapping of agent name -> :class:`AgentRenderData`. :func:`render_from_env` takes the same
+data from environment variables, which is how tests/test-render-comment-python.sh drives this module.
 
 Sanitize-at-render (the two-layer contract DESIGN.md's "Validation surface" section describes):
 every value this module reads out of an agent's JSON, or derives from one, is untrusted model
@@ -32,18 +20,10 @@ copy. It is NOT exempt from :func:`redact_paths` itself, though (see that functi
 docstring) — repo-path AND credential redaction apply to the machine tail exactly as they do to
 the human-readable sections, via :func:`_machine_tail_text`'s own direct calls to it.
 
-Every JSON parse and every JSON serialize in this module goes through ``pantheon.jqjson``, not
-Python's own json module's parse/serialize entry points directly — see that module's own
-docstring for why: this port found three straight
-rounds of the same class of divergence (a non-standard JSON-extension token, a lone surrogate, a
-pathologically long integer, an overflowing numeric literal) by patching one Python-specific
-failure mode at a time, which never converges. ``pantheon.verdict`` routes through the same
-boundary, so the two modules share exactly one place this judgment call lives.
+Every JSON parse and serialize goes through ``pantheon.jqjson``, never Python's own ``json``. That module
+says why.
 
-Fixture suite: tests/test-render-comment.sh (bash-internal in its original form — sourced the
-retired bash CLI's ``render_comment.sh`` directly, removed in #29). Its black-box Python
-equivalent is tests/test-render-comment-python.sh, which drives this module the same way the
-original suite drives the sourced bash functions: via ``python3 -m pantheon.render``.
+Fixture suite: tests/test-render-comment-python.sh.
 """
 
 from __future__ import annotations
@@ -55,7 +35,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from pantheon import jqjson
+from pantheon import jqjson, reviewtools
 
 _SEVERITY_RANK = {"blocker": 0, "should_fix": 1, "note": 2}
 _LINE_RE = re.compile(r"^[0-9]+$")
@@ -182,47 +162,19 @@ _REDACTED_CREDENTIAL = "<redacted-credential>"
 # longer than this floor in real use.
 _MIN_CREDENTIAL_LITERAL_LEN = 16
 
-# Fixed, ordered tuple — iterated in THIS order, never via a live `for k in os.environ` walk — so
-# output stays deterministic regardless of the process env's own iteration order. Every key here
-# is documented, in pantheon.providers._PROVIDER_ENV_PASSTHROUGH_KEYS's own per-key audit
-# comments, as an OPAQUE CREDENTIAL VALUE — GOOGLE_APPLICATION_CREDENTIALS and AWS_PROFILE are
-# deliberately excluded even though they're on that list: the former is a path TO a credentials
-# file (redact_paths's own containment logic is the right tool for a path, not this one), the
-# latter a profile NAME, neither is itself a secret value this renderer could leak verbatim.
-# GH_TOKEN/GITHUB_TOKEN/GH_ENTERPRISE_TOKEN aren't on pantheon.providers's list at all (that
-# module never launches `gh`) — they're pantheon.cli's own git/gh allowlist (`gh`'s own three
-# supported auth-token variables, `gh help environment` — GH_ENTERPRISE_TOKEN authenticates a
-# GitHub Enterprise Server host the same way GH_TOKEN/GITHUB_TOKEN authenticate github.com), the
-# credential this repo's *own* `gh pr comment` call authenticates with, and exactly the one a
-# compromised reviewer run has the clearest incentive to exfiltrate through a posted comment.
-# Omitting GH_ENTERPRISE_TOKEN specifically was a real gap (Codex P1, PR #75): it IS forwarded by
-# pantheon.cli, so on a GHES install it WAS present in the reviewer's own env, and it was never a
-# redaction target — `test_every_credential_shaped_forwarded_env_key_is_redacted` in
-# tests/test_render.py now enforces mechanically, from the real allowlist constants (not a
-# hand-copied name list), that this class of gap can't reopen silently.
-#
-# PANTHEON_REVIEWER_GITHUB_TOKEN is NOT a forwarded auth credential at all — it exists solely so
-# this module's literal-value pass can see the reviewer token action.yml's separate "Build and
-# post combined comment" step would otherwise never observe (see that step's own env-block
-# comment for the full reasoning): each `Run <agent>` step gets `${{ inputs.github_token }}`, but
-# that render/post step only gets `${{ github.token }}` as GH_TOKEN — the two coincide under the
-# default setup but diverge the moment a consumer workflow overrides the `github_token` input
-# (a GitHub App installation token, a PAT, a GHES token), and a literal-value pass can only ever
-# redact a value it can actually see in ITS OWN process env.
+# Iterated in this order, never by walking the environment, so the output is the same every time. The first
+# three are GitHub's. No reviewer holds one, but a change can contain one. The rest are what a reviewer may
+# sign in with (pantheon.reviewer). GOOGLE_APPLICATION_CREDENTIALS and AWS_PROFILE name a file and a
+# profile, so they aren't secrets themselves.
 _CREDENTIAL_ENV_KEYS: tuple[str, ...] = (
     "GITHUB_TOKEN",
     "GH_TOKEN",
     "GH_ENTERPRISE_TOKEN",
-    "PANTHEON_REVIEWER_GITHUB_TOKEN",
     "ANTHROPIC_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
-    "OPENAI_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "CURSOR_API_KEY",
 )
 
 # Known credential-SHAPE prefixes — catches a token this PROCESS's own env never held (a
@@ -306,24 +258,17 @@ def redact_paths(text: str, repo_root: str | None) -> str:
     and vice versa), and each pass's own replacement placeholder (``<redacted-credential>`` /
     ``<repo>``) contains no characters the OTHER pass's pattern could go on to match.
 
-    Originally a fix for a real information-disclosure regression CRITICAL-1's own fix
-    (adversarial review) introduced: that fix exposes the repo's absolute path to the reviewing
-    agent (``pantheon.cli._build_prompt``'s "Repo root (absolute path...)" Run-context line —
-    necessary so ``Read``/``Grep``/``Glob`` still work once the provider no longer launches with
-    the repo checkout as its own cwd) so the model can now ECHO that absolute path back verbatim
-    in a finding's ``file``/``issue``/``scenario``/``summary`` text — and that text gets POSTED to
-    a PR comment. On CI runners that's a harmless ephemeral path, but a CLI-lane run from a
-    maintainer's own machine has their REAL home directory path (often containing their username)
-    published into what may be a public PR comment.
+    The path half covers a review on someone's own machine, where the path of the checkout often has their
+    username in it. Reviewers aren't told that path, but a change or an error message can contain it.
 
-    **What this function covers, and why each was needed (five rounds, now consolidated):**
+    **What this function covers, and why each is needed:**
 
       - A **parent-path leak** — the model cites the bare home-directory prefix
         (``/Users/alice``) rather than the full repo path. Closed by
         :func:`_home_directory_redaction_targets`.
       - A **trailing-slash / symlink-resolved form** — ``repo_root``/home with or without a
-        trailing separator, and each one's ``os.path.realpath`` — a provider CLI (or the OS path
-        resolution it goes through) can hand back a textually different spelling of the identical
+        trailing separator, and each one's ``os.path.realpath`` — the OS's path resolution can hand
+        back a textually different spelling of the identical
         directory (macOS's own ``/tmp`` -> ``/private/tmp`` is a standing example). Closed by
         :func:`_path_redaction_variants`.
       - A **case variant** — on a case-insensitive filesystem (macOS/Windows — see
@@ -377,6 +322,10 @@ def redact_paths(text: str, repo_root: str | None) -> str:
     return pattern.sub("<repo>", text)
 
 
+_LINE_ENDS = re.compile("[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+_CHARACTER_REFERENCE = re.compile(r"&(?=#?\w+;)")
+
+
 def sanitize_inline(s: Any, repo_root: str | None = None) -> str:
     """Markdown/HTML-hostile-content-safe + single-line, for ANY model-controlled string this
     renderer interpolates — table cells, prose, AND values placed inside a backtick code span.
@@ -416,7 +365,9 @@ def sanitize_inline(s: Any, repo_root: str | None = None) -> str:
         alongside a NUL showed every one of those three survive unchanged in bash's real output,
         only the NUL vanished — so this is scoped to NUL specifically, not C0 controls broadly.
         (Caught live — the repo's own self-hosted gate on this PR flagged this.)
-      - Newlines collapsed to spaces (so a multi-line value can't fracture a table row/list item).
+      - Everything that ends a line turned into a space (so a value can't fracture a table row/list item).
+      - Characters that don't show spelled out, terminal escapes included: the same text is printed by the CLI.
+      - Character references escaped, so they show as written.
       - Pipes escaped (``\\|``), so a stray ``|`` can't fracture a markdown table row.
       - Backticks replaced with a straight quote — there is no backslash-escape for a backtick
         INSIDE a single-backtick-fenced code span in CommonMark.
@@ -445,7 +396,9 @@ def sanitize_inline(s: Any, repo_root: str | None = None) -> str:
     s = jqjson.jq_text(s)
     s = redact_paths(s, repo_root)
     s = s.replace("\x00", "")
-    s = s.replace("\n", " ")
+    s = _LINE_ENDS.sub(" ", s)
+    s = reviewtools.visible(s)
+    s = _CHARACTER_REFERENCE.sub("&amp;", s)
     s = s.replace("|", "\\|")
     s = s.replace("`", "'")
     s = s.replace("<", "&lt;")
@@ -593,10 +546,13 @@ def _table_top_cell(verdict: str, top_text: str, verdict_obj: Any, repo_root: st
     return "—"
 
 
-def _headline_lines(overall: str) -> tuple[str, str]:
+def _headline_lines(overall: str, findings: bool = False) -> tuple[str, str]:
     """Mirrors ``_pantheon_headline_lines``: the bold signal line's phrase, then a one-sentence
     plain-language explanation of what that signal means for the merge decision."""
-    if overall == "green":
+    if overall == "green" and findings:
+        phrase = "Clean pass"
+        explain = "Every agent passed this. They left findings below that they didn't count against it."
+    elif overall == "green":
         phrase = "Clean pass"
         explain = (
             "No blocker or review-note findings from any agent — this reads as safe to merge on the gate's own signal."
@@ -617,8 +573,8 @@ def _headline_lines(overall: str) -> tuple[str, str]:
 
 
 def _finding_line_or_placeholder(raw_line: Any) -> str:
-    """``.line`` is NOT schema-constrained at all (the provider schema permits every JSON type on
-    the display fields — see ``providers.VERDICT_JSON_SCHEMA``), so this coercion is the ONLY
+    """``.line`` is NOT schema-constrained at all (the schema permits every JSON type on the display
+    fields — see ``reviewer.VERDICT_JSON_SCHEMA``), so this coercion is the ONLY
     guard, not a redundant second one — coerce anything that
     isn't a plain non-negative integer to the same "?" placeholder used when the key is missing
     entirely, rather than interpolating arbitrary text where a line number is expected. Mirrors
@@ -723,19 +679,16 @@ def overall_color(colors: Iterable[str]) -> str:
     return overall
 
 
-def render_comment(head_sha: str, agents: list[str], agent_data: dict, repo_root: str | None = None) -> str:
+def render_comment(
+    head_sha: str, agents: list[str], agent_data: dict, repo_root: str | None = None, raw: bool = True
+) -> str:
     """The full combined-PR-comment markdown, as one string — mirrors
     ``pantheon_render_comment`` line for line. ``agent_data`` maps each agent name in ``agents``
     to an :class:`AgentRenderData` (missing entries fall back to that dataclass's defaults, the
     same fail-closed defaults the bash contract's ``${!var:-default}`` expansions use).
 
-    ``repo_root``, when given (``pantheon.cli``'s ``run_gate()`` always passes its own resolved
-    repo root), redacts every occurrence of that absolute path to ``<repo>`` in every
-    model-controlled display field AND the machine-tail JSON — see :func:`redact_paths`'s own
-    docstring for the information-disclosure regression this closes (CRITICAL-1's own fix,
-    adversarial review, now exposes the repo's absolute path to the persona so it can still use
-    ``Read``/``Grep``/``Glob`` from a neutral launch cwd — a model can echo that path back into a
-    finding, which would otherwise reach a posted PR comment verbatim)."""
+    ``repo_root``, when given, is the repo's absolute path. Every occurrence of it becomes ``<repo>``, in
+    each field a model wrote and in the machine-tail JSON (see :func:`redact_paths`)."""
     short_sha = head_sha[:7] if head_sha else ""
     if not short_sha:
         short_sha = "unknown"
@@ -746,7 +699,8 @@ def render_comment(head_sha: str, agents: list[str], agent_data: dict, repo_root
     overall = overall_color(data_for(a).color for a in agents)
 
     lines: list[str] = []
-    headline, explain = _headline_lines(overall)
+    found = any(_sorted_findings(data_for(agent).findings_json) for agent in agents)
+    headline, explain = _headline_lines(overall, found)
     lines.append(headline)
     lines.append(explain)
     lines.append("")
@@ -814,6 +768,9 @@ def render_comment(head_sha: str, agents: list[str], agent_data: dict, repo_root
         if d.invariant and d.reason:
             lines.append(f"**Overridden verdict:** {sanitize_inline(d.reason, repo_root)}")
             lines.append("")
+        elif d.color == "yellow" and d.reason:
+            lines.append(f"**Counts as review notes:** {sanitize_inline(d.reason, repo_root)}")
+            lines.append("")
 
         any_finding = False
         for finding in _sorted_findings(findings_obj):
@@ -837,27 +794,24 @@ def render_comment(head_sha: str, agents: list[str], agent_data: dict, repo_root
         if any_finding:
             lines.append("")
 
-    lines.append("<details>")
-    lines.append("<summary>Raw verdict JSON</summary>")
-    lines.append("")
-    for agent in agents:
-        d = data_for(agent)
-        lines.append(f"**{agent}**")
+    if raw:
+        lines.append("<details>")
+        lines.append("<summary>Raw verdict JSON</summary>")
         lines.append("")
-        lines.append("```json")
-        # d.findings_raw is typed Optional[str] only to let AgentRenderData.__post_init__
-        # populate it lazily from findings_json — by the time any AgentRenderData instance
-        # exists, __post_init__ has always run and this is never actually None.
-        assert d.findings_raw is not None
-        # repo_root redaction happens INSIDE _machine_tail_text now, not wrapped around its
-        # output here — see that function's own docstring for the ordering-bug fix this is (an
-        # adversarial-review, round-4 finding: redacting AFTER jqjson.dumps() escaped the text
-        # could desync from repo_root's own raw form the moment repo_root contained a JSON-
-        # escapable character).
-        lines.append(_machine_tail_text(d.findings_raw, repo_root))
-        lines.append("```")
-        lines.append("")
-    lines.append("</details>")
+        for agent in agents:
+            d = data_for(agent)
+            lines.append(f"**{agent}**")
+            lines.append("")
+            lines.append("```json")
+            # d.findings_raw is typed Optional[str] only to let AgentRenderData.__post_init__
+            # populate it lazily from findings_json — by the time any AgentRenderData instance
+            # exists, __post_init__ has always run and this is never actually None.
+            assert d.findings_raw is not None
+            # _machine_tail_text redacts repo_root itself, before it writes the JSON.
+            lines.append(_machine_tail_text(d.findings_raw, repo_root))
+            lines.append("```")
+            lines.append("")
+        lines.append("</details>")
     lines.append("</details>")
     lines.append("")
     lines.append(
@@ -914,17 +868,8 @@ def _agent_data_from_env(agent: str) -> AgentRenderData:
 def render_from_env(head_sha: str, agents: list[str]) -> str:
     """Reads the bash-contract env vars (``<NAME>_COLOR`` etc.) for each agent in ``agents`` and
     renders the comment — the env-var-driven equivalent of calling ``render_comment`` directly
-    with a hand-built ``agent_data`` mapping. Also reads ``PANTHEON_REPO_ROOT`` — an env var this
-    black-box CLI seam introduces SOLELY to let this function exercise :func:`render_comment`'s
-    ``repo_root``-redaction fix (see :func:`redact_paths`) from the outside, not something any
-    other part of this port reads. (Corrected — adversarial review, round 8, Apollo note: an
-    earlier version of this docstring claimed it was "the same env var name
-    ``pantheon.execution``'s wrapper CLI reads for the identical concept," which was never true —
-    ``pantheon.execution._wrapper_cli`` resolves the real repo root via a ``--repo-root <path>``
-    CLI flag it parses from its own argv, not any environment variable; see that module's own
-    docstring and ``pantheon.cli._wrapper_invocation``, which bakes that flag into the fixed
-    Bash-tool permission prefix itself.) `tests/test-render-comment-python.sh`'s own fixture
-    drives this env var."""
+    with a hand-built ``agent_data`` mapping. Also reads ``PANTHEON_REPO_ROOT``, so that
+    tests/test-render-comment-python.sh can exercise the path redaction. Nothing else sets either."""
     repo_root = os.environ.get("PANTHEON_REPO_ROOT") or None
     return render_comment(head_sha, agents, {a: _agent_data_from_env(a) for a in agents}, repo_root=repo_root)
 

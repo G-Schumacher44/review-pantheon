@@ -1,7 +1,5 @@
 # The repo's own README Quick start, installed on itself — every PR here is reviewed by
-# the RELEASED action (@v1), not by the PR's own code (the upstream reviewer refuses a
-# workflow that differs from the default branch, so this cannot gate the PR that adds it;
-# it activates on the first PR event after this merges to dev).
+# the RELEASED action (@v1), not by the PR's own code.
 name: review-pantheon
 on:
   pull_request:

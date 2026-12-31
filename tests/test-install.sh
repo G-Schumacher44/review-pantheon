@@ -58,7 +58,7 @@ assert_file "default install: REVIEW_RULES.md installed" "$T1/REVIEW_RULES.md"
 
 # The generated workflow is a THIN CALLER, not a vendored reimplementation — it must pin
 # review-pantheon itself to a full 40-char commit SHA (install.sh's WAY_A_PIN_SHA), never a
-# moving tag, matching the discipline action.yml applies to anthropics/claude-code-action.
+# moving tag.
 WAY_A_SHA="$(grep -oE '^WAY_A_PIN_SHA="[0-9a-f]+"' "$INSTALL" | grep -oE '[0-9a-f]+' )"
 if [[ -n "$WAY_A_SHA" ]]; then
   assert_contains "default install: generated review.yml pins review-pantheon to WAY_A_PIN_SHA" \

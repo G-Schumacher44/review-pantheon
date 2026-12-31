@@ -157,7 +157,7 @@ else
   fail "--version $TAG: missing checksum-verified message: $happy_out"
 fi
 
-# bootstrap.sh no longer copies a bare agents/*.md tree into $PREFIX -- pantheon.cli._agents_dir()
+# bootstrap.sh no longer copies a bare agents/*.md tree into $PREFIX -- pantheon.review.personas_dir()
 # resolves personas from the installed package's own package data (proved below), so a second,
 # unused on-disk copy was dead weight. Prove the venv install is actually usable from the prefix,
 # same shape as
@@ -168,10 +168,7 @@ mkdir -p "$NEUTRAL_DIR"
 # ---------------------------------------------------------------------------
 # The pantheon package venv — bootstrap.sh creates a venv under --prefix and pip-installs the
 # package fetched/extracted above into it. Proves the whole real path: a venv landed under the
-# prefix, `pantheon`/`pantheon-git-readonly` console scripts exist there, `pantheon --help`
-# actually runs, and pantheon.execution's own wrapper-adjacency resolution (issue #21 P1) finds
-# pantheon-git-readonly correctly from this real, non-mocked install (no sys.executable
-# monkeypatching here — this is the real thing).
+# prefix, the `pantheon` console script exists there, and `pantheon --help` actually runs.
 # ---------------------------------------------------------------------------
 section "--version $TAG: the pantheon package venv installs under --prefix and runs"
 
@@ -179,12 +176,6 @@ if [[ -x "$PREFIX_OK/venv/bin/pantheon" ]]; then
   pass "--version $TAG: \$PREFIX/venv/bin/pantheon exists and is executable"
 else
   fail "--version $TAG: \$PREFIX/venv/bin/pantheon is MISSING or not executable"
-fi
-
-if [[ -x "$PREFIX_OK/venv/bin/pantheon-git-readonly" ]]; then
-  pass "--version $TAG: \$PREFIX/venv/bin/pantheon-git-readonly exists and is executable"
-else
-  fail "--version $TAG: \$PREFIX/venv/bin/pantheon-git-readonly is MISSING or not executable"
 fi
 
 # NO_COLOR: Python 3.14's argparse colorizes --help, and it honors FORCE_COLOR even when
@@ -200,17 +191,12 @@ else
   fail "--version $TAG: installed pantheon --help failed (status=$pantheon_help_status): $pantheon_help_out"
 fi
 
-# Persona resolution from the REAL, non-editable venv install -- a Codex review finding on this
-# port's own PR: `pip install "$SRC_ROOT"` (this bootstrap.sh step, non-editable) packages only
-# `pantheon*` unless pyproject.toml's package-data mapping carries agents/*.md along too, and
-# pantheon.cli._agents_dir() resolved agents/ as a SIBLING of its own installed location on
-# disk -- true for a dev checkout, never for a real site-packages install. Without the fix,
-# --help still exits 0 (it never touches personas) but every real `pantheon gate` run would fail
-# at prompt construction with "no persona file". Run from $NEUTRAL_DIR (no source checkout
-# anywhere nearby) to prove the installed copy is genuinely self-contained.
+# The personas have to come along in a real install, where agents/ is package data and not a sibling
+# folder. --help doesn't need them, so it would pass without. Run from $NEUTRAL_DIR, with no source checkout
+# nearby, to prove the installed copy is self-contained.
 pantheon_agents_out="$(cd "$NEUTRAL_DIR" && "$PREFIX_OK/venv/bin/python3" -c "
-from pantheon import cli
-d = cli._agents_dir()
+from pantheon import review
+d = review.personas_dir()
 print(d)
 print((d / 'artemis.md').is_file())
 " 2>&1)"
