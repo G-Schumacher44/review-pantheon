@@ -438,9 +438,23 @@ def _git(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess
 
 
 def _changed_files(diff_range: str, repo_root: str) -> list[str]:
-    """Every path a range touches, with both sides of a move (--no-renames)."""
-    changed = _git(["diff", "--no-renames", "--name-only", diff_range], cwd=repo_root).stdout
-    return [f for f in changed.splitlines() if f]
+    """Every path a range touches, with both sides of a move (--no-renames) and submodules that
+    .gitmodules says to ignore. Stops if git can't tell: an empty list means that nothing changed."""
+    result = _git(["diff", "--no-renames", "--ignore-submodules=none", "--name-only", diff_range], cwd=repo_root)
+    if result.returncode != 0:
+        _die(
+            f"git can't work out what changed ({result.stderr.strip()}). If this is a shallow clone, run "
+            "`git fetch --unshallow` first — UNVERIFIED, posting nothing"
+        )
+    return [f for f in result.stdout.split("\n") if f]
+
+
+def _is_docs_only(changed_files: list[str], diff_range: str, repo_root: str) -> bool:
+    """Whether every path is docs. A submodule never is, wherever it sits."""
+    if not changed_files or not all(f.endswith(".md") or f.startswith("docs/") for f in changed_files):
+        return False
+    result = _git(["diff", "--raw", "--no-renames", "--ignore-submodules=none", diff_range], cwd=repo_root)
+    return result.returncode == 0 and not re.search(r"^:([0-7]+ )?160000 ", result.stdout, re.MULTILINE)
 
 
 def _require_bin(name: str) -> None:
@@ -882,9 +896,9 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
 
     lines.append("")
     if ctx.execution_tier == "trusted":
-        lines.append(f"You are running inside the target repo's working tree. Use `git diff {ctx.diff_range}`,")
-        lines.append("`git show <ref>:path`, and `git log` to inspect the change — those two ref names are")
-        lines.append("fetched specifically for this review; don't treat them as ordinary branch names.")
+        lines.append("You are running inside the target repo's working tree. Use")
+        lines.append(f"`git diff --ignore-submodules=none {ctx.diff_range}`, `git show <ref>:path`, and")
+        lines.append("`git log` to inspect the change.")
     else:
         # Issue #26 P2 (review of PR #25): under readonly this process's
         # OWN cwd is `neutral_cwd` — a scratch directory with no repo content in it at all (see
@@ -906,10 +920,7 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
             "above (they open nothing outside it), and the read-only git wrapper named above (never "
             "raw `git`, which this process's Bash allowlist does not permit)"
         )
-        lines.append(
-            f"with `{ctx.diff_range}` as the diff range to inspect the change — those two ref names "
-            "are fetched specifically for this review; don't treat them as ordinary branch names."
-        )
+        lines.append(f"with `{ctx.diff_range}` as the diff range to inspect the change.")
 
     lines.append("")
     lines.append("## Output contract")
@@ -1364,8 +1375,9 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
             print("DRAFT — not reviewed, nothing posted")
             return 0
 
-        gate_base_ref = "refs/review-gate/base"
-        gate_head_ref = "refs/review-gate/head"
+        # Named after the PR, so a review of another one in the same clone can't move them.
+        gate_base_ref = f"refs/review-gate/{pr_number}/base"
+        gate_head_ref = f"refs/review-gate/{pr_number}/head"
         fetch_result = _git(
             [
                 "fetch",
@@ -1387,7 +1399,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         if not _SHA_RE.match(base_sha):
             _die(f"unsafe base SHA '{base_sha}' — UNVERIFIED, posting nothing")
 
-        diff_range = f"{gate_base_ref}...{gate_head_ref}"
+        # Commit ids, not the refs: another run on this PR may fetch newer ones before this one ends.
+        diff_range = f"{base_sha}...{head_sha}"
         branch_name = head_ref
 
     # Base-pinned gate.conf resolution — execution=/provider=/rules_file=/spec_file=/agents=, all
@@ -1431,7 +1444,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
 
     # Docs-only detection, over the whole PR: every path involved has to be docs.
     changed_files = _changed_files(diff_range, repo_root)
-    docs_only = False if not changed_files else all(f.endswith(".md") or f.startswith("docs/") for f in changed_files)
+    docs_only = _is_docs_only(changed_files, diff_range, repo_root)
 
     # Follow-up mode. Uses load_state_or_raise(), not load_state() — a Codex review finding on
     # this port's own PR: load_state()'s own fail-closed-to-{} default is correct for a
@@ -1467,8 +1480,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         if seen_sha == head_sha:
             _note(f"PR #{pr_number} already reviewed at {head_sha} — nothing new to gate.")
             return 0
-        if state.is_ancestor(seen_sha, gate_head_ref, cwd=repo_root):
-            diff_range = f"{seen_sha}..{gate_head_ref}"
+        if state.is_ancestor(seen_sha, head_sha, cwd=repo_root):
+            diff_range = f"{seen_sha}..{head_sha}"
             followup_note = (
                 f"Follow-up review: new commits since your last pass at {seen_sha}. Read your "
                 f"prior PR comment first, then focus on {seen_sha}..{head_sha} rather than "

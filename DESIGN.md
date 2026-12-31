@@ -137,7 +137,7 @@ Every agent run must end with a single JSON object (and nothing after it):
   needs an object that's at least type-shaped correctly first, though — see "Validation surface"
   below for the line between "malformed enough to override" and "malformed enough to distrust
   outright."
-- A docs-only diff (only `*.md` / `docs/**` changed) may skip Apollo with a loud 🟡 skip note.
+- A docs-only diff (only `*.md` / `docs/**` changed, and no submodule) may skip Apollo with a loud 🟡 skip note.
 
 ### Validation surface
 

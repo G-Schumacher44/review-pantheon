@@ -122,6 +122,7 @@ as a write).
   bare `--`. `diff` additionally requires exactly one positional argument that is a real,
   independently-resolved revision range (`A..B`/`A...B`), not just a string containing `..`.
 - Forced on every call: `--no-ext-diff --no-textconv` (closes configured diff/textconv drivers),
+  `--ignore-submodules=none --submodule=short` (a submodule's new commit always shows, as a patch),
   `-c core.fsmonitor=false` (closes a configured fsmonitor hook), `-c core.pager=cat` +
   `GIT_PAGER=cat`/`PAGER=cat` (no pager), `GIT_EDITOR=true`/`GIT_SEQUENCE_EDITOR=true`/`-c
   core.editor=true` (no editor spawn), `-c log.showSignature=false` (no gpg subprocess),
@@ -224,6 +225,9 @@ clone starts without a record.
 | `0` | Overall signal is green or yellow — usable as a CI/script gate on its own, independent of reading the posted comment. Also the draft-PR case (exit 0, nothing posted, nothing reviewed), `--dry-run`, and the "already reviewed at this SHA" no-op. |
 | `1` | Overall signal is red or unverified, **or** any fail-closed abort: bad PR/branch state, a `gh`/`git` failure, an invalid *value* for a known flag (`--execution bogus`, `--provider bogus` — validated after argparse, before any provider call), or `gh pr comment` failing after the verdict was computed (verdict computed but NOT posted, state not updated — see stderr). |
 | `2` | Usage error from argparse itself — an unknown flag or a missing required argument, caught before any git/gh call. |
+
+A shallow clone can lack the commit that the change branched off from. `pantheon` then stops with exit code 1,
+because git can't work out what changed. Run `git fetch --unshallow` and start it again.
 
 The posted comment is one bold signal line (🟢 clean pass / 🟡 review notes / 🟠 NOT GATED,
 fail-closed / 🔴 blocked — worst-wins across agents), a verdict table (one row per agent — a

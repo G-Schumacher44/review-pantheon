@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from pantheon import cli, render, state
+from pantheon import cli, providers, render, state, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMIT = "c0ffee" + "0" * 34
@@ -113,7 +113,9 @@ def test_the_cli_and_the_action_list_changed_files_the_same_way() -> None:
             for line in (ROOT / name).read_text(encoding="utf-8").splitlines()
             if "--name-only" in line and re.search(r"\bdiff\b", line) and not line.lstrip().startswith("#")
         ]
-        assert listings and all("--no-renames" in line for line in listings), f"{name}: {listings}"
+        assert listings and all("--no-renames" in line and "--ignore-submodules=none" in line for line in listings), (
+            f"{name}: {listings}"
+        )
 
 
 # --- follow-up state --------------------------------------------------------------------------
@@ -144,30 +146,16 @@ class _Launched(Exception):
     pass
 
 
-def _pull_request(tmp_path: Path, monkeypatch, state_entry: dict | None = None) -> tuple[Path, str, str]:
-    """A clone with PR #42 checked out, and the PR's two commits. The PR changes a.py and b.py, then
-    puts a.py back. ``state_entry`` is what the PR's last commit adds as ``.review-gate-state.json``;
-    ``FIRST`` in it stands for the PR's first commit."""
-    origin, repo = tmp_path / "origin", tmp_path / "repo"
-    origin.mkdir()
-    _git(origin, "init", "-q", "-b", "main")
-    (origin / "a.py").write_text("one\n")
-    (origin / "b.py").write_text("one\n")
-    _git(origin, "add", ".")
-    _git(origin, "commit", "-qm", "base")
-    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
-    _git(origin, "checkout", "-q", "-b", "change")
-    (origin / "a.py").write_text("two\n")
-    (origin / "b.py").write_text("two\n")
-    _git(origin, "commit", "-qam", "change both")
-    first = _git(origin, "rev-parse", "HEAD")
-    (origin / "a.py").write_text("one\n")
-    if state_entry is not None:
-        (origin / ".review-gate-state.json").write_text(json.dumps({"42": state_entry}).replace("FIRST", first))
-        _git(origin, "add", "-f", ".review-gate-state.json")
-    _git(origin, "commit", "-qam", "put a.py back")
+def _check_out_pull_request(origin: Path, monkeypatch, *clone_flags: str) -> tuple[Path, str]:
+    """A clone of ``origin`` with its current branch checked out as PR #42, and the PR's last commit."""
+    repo = origin.parent / "repo"
     head = _git(origin, "rev-parse", "HEAD")
     _git(origin, "update-ref", "refs/pull/42/head", head)
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "main", *clone_flags, f"file://{origin}", str(repo)],
+        check=True,
+        capture_output=True,
+    )
     _git(repo, "fetch", "-q", "origin", "refs/pull/42/head")
     _git(repo, "checkout", "-q", "--detach", "FETCH_HEAD")
 
@@ -183,6 +171,31 @@ def _pull_request(tmp_path: Path, monkeypatch, state_entry: dict | None = None) 
     monkeypatch.chdir(repo)
     monkeypatch.setattr(cli, "_run", run)
     monkeypatch.setattr(cli, "_require_bin", lambda name: None)
+    return repo, head
+
+
+def _pull_request(tmp_path: Path, monkeypatch, state_entry: dict | None = None) -> tuple[Path, str, str]:
+    """A clone with PR #42 checked out, and the PR's two commits. The PR changes a.py and b.py, then
+    puts a.py back. ``state_entry`` is what the PR's last commit adds as ``.review-gate-state.json``;
+    ``FIRST`` in it stands for the PR's first commit."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.py").write_text("one\n")
+    (origin / "b.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "base")
+    _git(origin, "checkout", "-q", "-b", "change")
+    (origin / "a.py").write_text("two\n")
+    (origin / "b.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "change both")
+    first = _git(origin, "rev-parse", "HEAD")
+    (origin / "a.py").write_text("one\n")
+    if state_entry is not None:
+        (origin / ".review-gate-state.json").write_text(json.dumps({"42": state_entry}).replace("FIRST", first))
+        _git(origin, "add", "-f", ".review-gate-state.json")
+    _git(origin, "commit", "-qam", "put a.py back")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
     return repo, first, head
 
 
@@ -203,19 +216,19 @@ EVERY_AGENT = list(cli.KNOWN_AGENTS)
 
 def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Path, monkeypatch) -> None:
     """The follow-up shows only a.py, which the PR as a whole no longer touches."""
-    repo, first, _ = _pull_request(tmp_path, monkeypatch)
+    repo, first, head = _pull_request(tmp_path, monkeypatch)
     entry = {"reviewed_sha": first, "agents": ["artemis", "apollo"]}
     (repo / ".git/review-gate-state.json").write_text(json.dumps({"42": entry}))
     context = _review_pull_request(monkeypatch)
-    assert context.diff_range.startswith(first)
+    assert context.diff_range == f"{first}..{head}"
     assert context.changed_files == ["a.py"]
 
 
 @pytest.mark.parametrize("command", ["gate", "counsel"])
 def test_a_state_file_in_the_pull_request_changes_nothing(command: str, tmp_path: Path, monkeypatch) -> None:
-    _pull_request(tmp_path, monkeypatch, state_entry={"reviewed_sha": "FIRST", "agents": EVERY_AGENT})
+    repo, _, head = _pull_request(tmp_path, monkeypatch, state_entry={"reviewed_sha": "FIRST", "agents": EVERY_AGENT})
     context = _review_pull_request(monkeypatch, command)
-    assert context.diff_range == "refs/review-gate/base...refs/review-gate/head"
+    assert context.diff_range == f"{_git(repo, 'rev-parse', 'origin/main')}...{head}"
     assert context.changed_files == [".review-gate-state.json", "b.py"]
     assert context.followup_note == ""
 
@@ -314,6 +327,221 @@ def test_a_passing_review_is_recorded_outside_the_working_tree(
     monkeypatch.chdir(repo)
     assert cli.main([command, "--pr", "42"]) == 0
     assert "already reviewed" in capsys.readouterr().err
+
+
+# --- an approval needs the change to have been seen --------------------------------------------
+
+
+def _approve_after(commands: list[str], agent: str, diff_range: str, repo: Path) -> tuple[str, str, str]:
+    """What an agent leaves behind that runs ``commands`` through the git wrapper and then approves: the
+    run's record, its verdict, and what the commands printed. ``RANGE`` stands for the diff range."""
+    messages: list[dict] = []
+    printed = ""
+    for n, command in enumerate(commands):
+        argv = [diff_range if word == "RANGE" else word for word in command.split()]
+        done = subprocess.run(
+            [str(ROOT / "action/lib/git-readonly.sh"), "--repo-root", str(repo), *argv],
+            capture_output=True,
+        )
+        text = (done.stdout + done.stderr).decode("utf-8", "replace")  # as it is, with no line end changed
+        printed += text
+        call = {"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": command}}
+        failed = done.returncode != 0
+        result = {
+            "type": "tool_result",
+            "tool_use_id": f"t{n}",
+            "content": text,
+            "is_error": failed,
+        }
+        messages += [
+            {"type": "assistant", "message": {"content": [call]}},
+            {"type": "user", "message": {"content": [result]}},
+        ]
+    approval = next(word for word, color in verdict.VOCAB[agent].items() if color == "green")
+    raw = {"agent": agent, "verdict": approval, "has_blocker": False, "findings": [], "summary": ""}
+    return json.dumps(messages), json.dumps(raw), printed
+
+
+def _passes(lane: str, commands: list[str], repo: Path, head: str, tmp_path: Path, monkeypatch) -> tuple[bool, str]:
+    """Whether ``gate --pr``, ``counsel --pr`` or the Action passes the PR when its agents run
+    ``commands`` and approve, and what those commands printed."""
+    printed = []
+    if lane == "action":
+        base = _git(repo, "rev-parse", "origin/main")
+        record, raw, shown = _approve_after(commands, "artemis", f"{base}...{head}", repo)
+        printed.append(shown)
+        (tmp_path / "artemis-raw.txt").write_text(raw)
+        (tmp_path / "record.json").write_text(record)
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "ACTION_PATH": str(ROOT),
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "BASE_SHA": base,
+            "HEAD_SHA": head,
+            "EXECUTION_FILE": str(tmp_path / "record.json"),
+        }
+        step = ["bash", str(ROOT / "action/lib/decide.sh"), "artemis"]
+        done = subprocess.run(step, cwd=repo, env=env, capture_output=True, text=True)
+        return done.returncode == 0, printed[0]
+
+    def provider_run(provider, model, prompt_file, *args, repo_root, transcript_file, **kwargs) -> str:
+        diff_range = re.search(r"- Diff range .*: (\S+)", Path(prompt_file).read_text())
+        assert diff_range
+        agent = Path(prompt_file).name.partition(".")[0]
+        record, raw, shown = _approve_after(commands, agent, diff_range[1], Path(repo_root))
+        printed.append(shown)
+        Path(transcript_file).write_text(record)
+        return raw
+
+    monkeypatch.setattr(providers, "provider_run", provider_run)
+    passed = cli.main([lane, "--pr", "42"]) == 0
+    recorded = repo / ".git/review-gate-state.json"
+    assert ("42" in json.loads(recorded.read_text() if recorded.exists() else "{}")) is passed
+    return passed, "".join(printed)
+
+
+LANES = pytest.mark.parametrize("lane", ["gate", "counsel", "action"])
+
+
+def _origin(tmp_path: Path) -> Path:
+    """A repo with one commit on main, and its ``change`` branch checked out."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "a.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "base")
+    _git(origin, "checkout", "-q", "-b", "change")
+    return origin
+
+
+@LANES
+def test_a_change_git_cannot_work_out_does_not_pass(lane: str, tmp_path: Path, monkeypatch, capsys) -> None:
+    """The clone is too shallow to hold the commit that the PR branched off from."""
+    origin = _origin(tmp_path)
+    (origin / "a.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "change")
+    _git(origin, "checkout", "-q", "main")
+    (origin / "b.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "main moves on")
+    _git(origin, "checkout", "-q", "change")
+    repo, head = _check_out_pull_request(origin, monkeypatch, "--depth", "1")
+    passed, _ = _passes(lane, ["log", "diff RANGE"], repo, head, tmp_path, monkeypatch)
+    assert not passed
+    if lane != "action":
+        assert "git fetch --unshallow" in capsys.readouterr().err
+
+
+@LANES
+@pytest.mark.parametrize("command", ["log", "log --oneline"])
+def test_a_commit_message_is_not_the_change(command: str, lane: str, tmp_path: Path, monkeypatch) -> None:
+    """Whatever characters it holds that some programs take for a line break."""
+    origin = _origin(tmp_path)
+    (origin / "a.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "change")
+    header = "diff --git a/a.py b/a.py"
+    for character in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+        _git(origin, "commit", "-q", "--allow-empty", "-m", f"text{character}{header}")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    passed, printed = _passes(lane, [command], repo, head, tmp_path, monkeypatch)
+    assert printed.count(header) >= 9
+    assert not passed
+    assert _passes(lane, ["diff RANGE"], repo, head, tmp_path, monkeypatch)[0]
+
+
+def _submodule_pull_request(tmp_path: Path, monkeypatch, *also: str, path: str = "lib") -> tuple[Path, str]:
+    """A PR that moves the submodule at ``path``, whose changes ``.gitmodules`` tells git to ignore,
+    and adds the files in ``also``."""
+    origin = _origin(tmp_path)
+    commits = [_git(origin, "commit-tree", "HEAD^{tree}", "-m", name) for name in ("old", "new")]
+    _git(origin, "checkout", "-q", "main")
+    (origin / ".gitmodules").write_text(f'[submodule "lib"]\n\tpath = {path}\n\turl = ../lib\n\tignore = all\n')
+    _git(origin, "add", ".gitmodules")
+    _git(origin, "update-index", "--add", "--cacheinfo", f"160000,{commits[0]},{path}")
+    _git(origin, "commit", "-qm", "add lib")
+    _git(origin, "checkout", "-q", "-B", "change")
+    _git(origin, "update-index", "--cacheinfo", f"160000,{commits[1]},{path}")
+    for name in also:
+        (origin / name).write_text("text\n")
+        _git(origin, "add", name)
+    _git(origin, "commit", "-qm", "move lib")
+    return _check_out_pull_request(origin, monkeypatch)
+
+
+@LANES
+def test_a_submodule_change_is_part_of_the_change(lane: str, tmp_path: Path, monkeypatch) -> None:
+    repo, head = _submodule_pull_request(tmp_path, monkeypatch)
+    _git(repo, "config", "diff.submodule", "log")
+    assert not _passes(lane, ["log"], repo, head, tmp_path, monkeypatch)[0]
+    for command in ("diff RANGE", "show HEAD", "log -U3"):
+        passed, printed = _passes(lane, [command], repo, head, tmp_path, monkeypatch)
+        assert "+Subproject commit" in printed, command
+        assert passed, command
+        (repo / ".git/review-gate-state.json").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("path", ["lib", "docs/lib", "lib.md"])
+def test_a_submodule_change_is_not_docs_only(path: str, tmp_path: Path, monkeypatch) -> None:
+    repo, head = _submodule_pull_request(tmp_path, monkeypatch, "README.md", path=path)
+    base = _git(repo, "rev-parse", "origin/main")
+    output = tmp_path / "output"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GITHUB_OUTPUT": str(output)}
+    env |= {"BASE_SHA": base, "HEAD_SHA": head}
+    subprocess.run(["bash", "-c", _docs_check_script()], cwd=repo, env=env, check=True)
+    assert output.read_text().strip() == "docs_only=false"
+    changes = f"{base}...{head}"
+    assert not cli._is_docs_only(cli._changed_files(changes, str(repo)), changes, str(repo))
+
+
+def test_an_ordinary_docs_change_is_docs_only(tmp_path: Path, monkeypatch) -> None:
+    origin = _origin(tmp_path)
+    (origin / "README.md").write_text("text\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "docs")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    changes = f"origin/main...{head}"
+    assert cli._is_docs_only(cli._changed_files(changes, str(repo)), changes, str(repo))
+
+
+@pytest.mark.parametrize("when", ["after the fetch", "during the review"])
+def test_two_reviews_at_once_each_see_their_own_change(when: str, tmp_path: Path, monkeypatch) -> None:
+    """PR #43, on another base branch, is fetched into the same clone while #42 is under review."""
+    origin = _origin(tmp_path)
+    (origin / "a.py").write_text("42\n")
+    _git(origin, "commit", "-qam", "change 42")
+    _git(origin, "checkout", "-q", "-b", "other", "main")
+    (origin / "a.py").write_text("43\n")
+    _git(origin, "commit", "-qam", "change 43")
+    _git(origin, "update-ref", "refs/pull/43/head", "HEAD")
+    _git(origin, "checkout", "-q", "change")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    base = _git(repo, "rev-parse", "origin/main")
+    fetches: list[list[str]] = []
+    run = cli._run
+
+    def fetch_other() -> None:
+        argv = [word.replace("42", "43").replace("refs/heads/main", "refs/heads/other") for word in fetches[0]]
+        assert run(argv, cwd=str(repo)).returncode == 0
+
+    def run_and_note(argv, **kwargs):
+        result = run(argv, **kwargs)
+        if argv[:2] == ["git", "fetch"]:
+            fetches.append(argv)
+            if when == "after the fetch":
+                fetch_other()
+        return result
+
+    monkeypatch.setattr(cli, "_run", run_and_note)
+    context = _review_pull_request(monkeypatch)
+    if when == "during the review":
+        fetch_other()
+    assert context.base_sha == base
+    changed = _git(repo, "diff", context.diff_range)
+    assert "+42" in changed and "43" not in changed
+    assert _git(repo, "rev-parse", context.diff_range.partition("...")[2]) == head
 
 
 def _launched_with(tmp_path: Path, monkeypatch, *flags: str, conf: str = "", branch_conf: str = "") -> cli.GateContext:

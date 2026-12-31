@@ -111,7 +111,9 @@ def collect(
     base: str, head: str, pr_text: str, repo_dir: str, governing: str = ""
 ) -> tuple[list[ChangeSpec], list[str]]:
     """The change's own specs and the base's others. Raises OSError if git can't answer."""
-    changed = _lines(["diff", "--name-only", "--no-renames", "-z", f"{base}...{head}"], repo_dir)
+    changed = _lines(
+        ["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", f"{base}...{head}"], repo_dir
+    )
     base_files = set(_lines(["ls-tree", "-r", "--name-only", "-z", base], repo_dir))
     head_files = set(_lines(["ls-tree", "-r", "--name-only", "-z", head], repo_dir))
     try:

@@ -195,6 +195,10 @@ _DIFFSTAT_FLAGS: frozenset[str] = frozenset(
     }
 )
 
+# Forced on every diff-shaped subcommand: no helper program runs, and a submodule's new commit shows as
+# an ordinary patch, whatever .gitmodules or the user's git config says.
+_FORCED_DIFF_FLAGS = ("--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short")
+
 # -U<n> / --unified=<n> (context-line count) — value is BAKED INTO the flag token itself (never
 # a separate argv slot), so there is no "is the next token the value or a new positional"
 # ambiguity for build_readonly_argv() to resolve; validated the same way every other single-
@@ -492,10 +496,10 @@ def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str
         validated_range = validate_diff_range(positionals, cwd=cwd)
         # The wrapper's OWN trailing '--', never a caller-influenced one — see the module
         # docstring's "Caller-supplied `--`" matrix row.
-        return ["diff", *flags, "--no-ext-diff", "--no-textconv", validated_range, "--"]
+        return ["diff", *flags, *_FORCED_DIFF_FLAGS, validated_range, "--"]
 
     if subcommand == "show":
-        return ["show", *flags, "--no-ext-diff", "--no-textconv", *positionals]
+        return ["show", *flags, *_FORCED_DIFF_FLAGS, *positionals]
 
     if subcommand == "log":
         # Codex review finding (P1) on this PR's own safe-flag allowlist: `-U<n>`/`--unified=<n>`
@@ -507,7 +511,7 @@ def build_readonly_argv(argv: Sequence[str], cwd: str | None = None) -> list[str
         # `log -U0 HEAD~1..HEAD` on the pre-fix wrapper. Forced unconditionally (not only when a
         # unified-context flag is present) — harmless no-op for a `log` call that never produces
         # a patch body at all, matching `diff`/`show`'s own unconditional forcing.
-        return ["log", *flags, "--no-ext-diff", "--no-textconv", *positionals]
+        return ["log", *flags, *_FORCED_DIFF_FLAGS, *positionals]
 
     return [subcommand, *flags, *positionals]
 
