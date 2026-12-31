@@ -74,7 +74,8 @@ PR opened                                   spec / design doc / proposal
    an approval from an agent that never opened the change (see "Evidence of a review" below).
    Skips are loud: any agent that doesn't run reports *why* in the gate output.
 3. **Evidence, not vibes.** Every finding cites `file:line` and a concrete failure scenario.
-   No nits without consequences.
+   A claim that a reviewer can't check by reading, such as a test result, is reported as unverified. No nits
+   without consequences.
 4. **One canonical persona per agent.** `agents/<name>.md` is the single source. Both runners
    (CLI and GitHub Action) load these files — never an embedded copy that can
    drift. (This is a lesson: three divergent copies of a persona is how review systems rot.)

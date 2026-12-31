@@ -271,6 +271,9 @@ pull request, the action posts the same text as a comment. The colors are explai
 
 ## Upgrading to 0.6.0
 
+This release removes CLI options and `gate.conf` keys that the README had promised to keep within `v1`, and there
+was no deprecation period. The promise now covers the action's inputs only.
+
 **A workflow with `@v1`** needs no edit. These things are different:
 
 - The runner has to reach `registry.npmjs.org`, and it needs Linux or macOS on x64 or arm64.
@@ -281,14 +284,19 @@ pull request, the action posts the same text as a comment. The colors are explai
 - Pull requests that a bot opens are reviewed too, and use your plan or your API credit like any other. Dependabot's
   still can't be. To leave one out, add its name to the job's `if:`, as under
   ["Troubleshooting"](#troubleshooting).
+- Apollo now also reviews a change to Markdown files alone if it touches a spec, the house rules, a persona or a
+  file that instructs an agent, such as `CLAUDE.md`. That takes time and usage that such a change didn't before.
 - Each agent gets 30 minutes.
 
-**A workflow with a full commit SHA** stays on the release you pinned until you move it. For Way A, re-run
-`install.sh` from the new release.
+**A workflow with a full commit SHA** stays on the release you pinned until you move it. For Way A, that is a
+separate step after the release: a release can't hold its own commit SHA, so the `install.sh` inside 0.6.0 still
+pins 0.5.3. Re-run `install.sh` from the `dev` branch once `WAY_A_PIN_RELEASE` near its top says `v0.6.0`, or put
+0.6.0's commit SHA in your workflow's `uses:` line yourself.
 
 **The CLI** reviews the checked-out branch only: `pantheon gate --branch` or `pantheon counsel --branch`.
 
-- It posts no comments and keeps no record of earlier reviews. `gh` isn't needed.
+- It posts no comments. `gh` isn't needed.
+- It keeps no record of earlier reviews, so every run reviews the whole change.
 - Without a name, `--branch` means the remote's default branch. If the clone doesn't know which that is, name one.
 - Every `gate.conf` key is read from the base branch, `model` too.
 - [CLI.md](CLI.md#options-that-are-gone-since-060) lists the options that are gone and what to use instead.
