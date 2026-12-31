@@ -543,10 +543,9 @@ def test_the_server_as_it_is_started_ignores_files_where_it_runs(repo, tmp_path)
 
 
 def test_a_search_with_huge_results_stays_small(repo) -> None:
-    folder = "/".join(["d" * 200] * 5)
-    repo.change({f"{folder}/f.txt": "x\n" * 400_000})
-    job = {"repo": str(repo.path), "files": [], "pattern": "x", "ignore_case": False, "context": 0}
-    job["files"] = [(f"{folder}/f.txt", repo.git("rev-parse", f"HEAD:{folder}/f.txt"))]
+    job = {"repo": str(repo.path), "pattern": "x", "ignore_case": False, "context": 0}
+    # The path is on every line of the answer. It is only a name here, because macOS can't store one this long.
+    job["files"] = [("d" * 1000 + "/f.txt", _blob(repo, b"x\n" * 400_000).decode())]
     found, finished = reviewtools._run_search(job)
     assert finished and len(found) < reviewtools.MAX_SEARCH_CHARS + 5000 and "too many matches" in found
 
