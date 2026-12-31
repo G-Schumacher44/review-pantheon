@@ -647,8 +647,8 @@ history, not here — a contract describes what's true now, not how it got that 
     get the repo's `CLAUDE.md` either, the same as on the CLI: house rules belong in `REVIEW_RULES.md`.
 
     Under `trusted` the repo's settings do load. This repository's own `.claude/settings.json` turns on
-    one hook, `.claude/hooks/public-text-guard.py`, so its `trusted` self-check runs that hook on the
-    reviewer's tool calls, and its `readonly` review doesn't. The hook changes nothing in the checkout.
+    one hook, `.claude/hooks/public-text.py`, which runs the two checks beside it. So its `trusted` self-check
+    runs that hook on the reviewer's tool calls, and its `readonly` review doesn't. The hook changes nothing in the checkout.
     When a command would publish something, it asks `git` and GitHub what and where, stops text with
     private details, and keeps repository names and visibility in `~/.cache`.
 
