@@ -123,11 +123,14 @@ def test_a_folder_outside_any_repository(tmp_path) -> None:
 
 
 def test_a_checkout_that_another_account_owns_can_be_trusted(repo, tmp_path, monkeypatch) -> None:
-    real, odd = git.clean_env, tmp_path / 'a "b" \\c'
-    monkeypatch.setattr(git, "clean_env", lambda: real() | {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"})
-    monkeypatch.setattr(git, "_home", None)
+    real, odd, home = git.clean_env, tmp_path / 'a "b" \\c', tmp_path / "home"
+    # The computer's own settings stay out of it: a CI runner's may trust every folder already.
+    env = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1", "GIT_CONFIG_NOSYSTEM": "1"}
+    monkeypatch.setattr(git, "clean_env", lambda: real() | env)
+    monkeypatch.setattr(git, "_home", str(home))
+    home.mkdir()
     repo.path.rename(odd)
     with pytest.raises(git.GitError, match="safe.directory|dubious"):
         git.repo_root(str(odd))
-    git.trust(str(odd), str(tmp_path))
+    git.trust(str(odd), str(home))
     assert git.repo_root(str(odd)) == str(odd)

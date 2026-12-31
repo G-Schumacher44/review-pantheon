@@ -83,13 +83,12 @@ while IFS= read -r rel; do
   fi
 done <<< "$refs"
 
-# Any anthropics/claude-code-action reference must be a full 40-char commit SHA, never a moving tag
-# (v1, v1.0, latest, etc.) — that's the whole point of pinning; a tag reference here would
-# quietly start running whatever that tag points to next, no error, no warning.
-if grep -oE 'anthropics/claude-code-action@[A-Za-z0-9._-]+' "$ACTION_YML" | grep -vqE '@[0-9a-f]{40}(\s|#|$)'; then
-  fail "anthropics/claude-code-action@ reference found in action.yml that is NOT a full 40-char commit SHA"
+# action.yml uses no other action today. One that it does use has to be pinned to a full commit SHA, because
+# whoever owns a tag can move it.
+if grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$ACTION_YML" | grep -qvE '@[0-9a-f]{40}([[:space:]]|$)'; then
+  fail "action.yml uses an action that isn't pinned to a full 40-char commit SHA"
 else
-  pass "every anthropics/claude-code-action@ reference in action.yml is a full commit SHA"
+  pass "action.yml uses no action at a moving tag"
 fi
 
 # install.sh's Way A generates a thin caller that pins THIS repo (G-Schumacher44/review-pantheon)
