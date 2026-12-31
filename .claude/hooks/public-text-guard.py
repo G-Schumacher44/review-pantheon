@@ -1263,9 +1263,10 @@ def new_repo(given, rest, state):
         post.add("the name", os.path.basename(cwd))
     for f in ("-d", "--description", "-h", "--homepage"):
         post.add_word("the description", given.get(f))
-    if "--push" in given and cwd:                                   # from a bare repository, all branches and tags go
+    if "--push" in given and cwd:                                   # a bare repository goes with all its refs, notes included
         bare = (git(cwd, "rev-parse", "--is-bare-repository") or "").strip() == "true"
-        post.unpushed(["--branches", "--tags"] if bare else [state.head], already_out(remotes(cwd), None), state)
+        commits_leave(post, state)
+        post.unpushed(["--all"] if bare else [state.head], already_out(remotes(cwd), None), state)
     elif "--push" in given:
         post.notes.append("couldn't tell which folder this runs in, so its commits were not checked")
     state.found.append(post)
@@ -1362,21 +1363,91 @@ NODE_QUERY = "query($id: ID!) { node(id: $id) { ... on Repository { nameWithOwne
     "Discussion", "Release")) + " } }"
 
 
-def node_slug(text):
-    """The repository that a GraphQL id in the request belongs to. It needn't be the one in this folder."""
-    m = re.search(r"\b(?:R|PR|I|IC|PRR|PRRC|PRRT|D|RE)_[\w-]{8,}", text)
-    if not m:
-        return None
-    key = "id:" + m.group(0)
+NODE_ID = re.compile(r"\b(?:R|PR|I|IC|PRR|PRRC|PRRT|D|RE)_[\w-]{8,}")
+MAX_IDS = 20
+
+
+def node_slug(node):
+    """The repository that a GraphQL id belongs to. It needn't be the one in this folder."""
+    key = "id:" + node
     known = cache_read().get(key)
     if known:
         return known[0]
-    got = (run(["gh", "api", "graphql", "-f", "query=" + NODE_QUERY, "-f", "id=" + m.group(0),
+    got = (run(["gh", "api", "graphql", "-f", "query=" + NODE_QUERY, "-f", "id=" + node,
                 "--jq", ".data.node | .nameWithOwner // .repository.nameWithOwner // empty"], timeout=8) or "").strip()
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", got):
         return None
     cache_write({key: got})
     return got
+
+
+THREAD = re.compile(r"PRRT_([A-Za-z0-9_-]{8,40})")
+THREAD_FIELD = r"(?:pull_?request_?)?(?:review_?)?thread_?id"
+# In a GraphQL request: quoted text and comments, which are skipped whole, and an id written after a thread field.
+GRAPHQL = re.compile(r'("""(?:\\"""|.)*?(?:"""|$)|"(?:\\.|[^"\\\r\n])*"?|#[^\r\n]*)|\b(' + THREAD_FIELD +
+                     r')\s*:\s*"([^"\\\n]*)"', re.I | re.S)
+PACKED = rb"(?:[\x00-\x7f]|\xcc.|\xcd..|\xce.{4}|\xcf.{8})"
+
+
+def is_thread(text):
+    """True for GitHub's own ids of review threads, one or more. Each is a zero and two numbers, packed as base64."""
+    for word in text.split():
+        m = THREAD.fullmatch(word)
+        try:
+            raw = base64.urlsafe_b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4)) if m else b""
+        except binascii.Error:
+            return False
+        if not re.fullmatch(rb"\x93\x00" + PACKED * 2, raw, re.S):
+            return False
+    return bool(text.strip())
+
+
+def drop_targets(post):
+    """Leave out review thread ids that only say which thread a request is about: a reply can't be sent without one.
+    In a body, a title or any other text they stay, and count as a finding. Returns the ids it left out."""
+    queries = [text for where, text in post.texts if where == "'query'"]
+    if len(queries) > 1:
+        return ""
+    kinds = {}      # GraphQL's type of each variable: GitHub takes an ID only where an id belongs, never as text
+    for name, kind in re.findall(r"\$(\w+)\s*:\s*([\w\[\]!]+)", GRAPHQL.sub(" ", "".join(queries))):
+        kinds.setdefault(name, set()).add(kind.rstrip("!"))
+    kept, targets = [], []
+
+    def names_thread(key):
+        if key in kinds:
+            return kinds[key] == {"ID"}
+        used = re.search(r"\$\W*" + re.escape(key) + r"\b", " ".join(queries))   # a variable whose type wasn't found
+        return bool(re.fullmatch(THREAD_FIELD, key, re.I)) and not used
+
+    def inline(m):
+        if not m.group(2) or not is_thread(m.group(3)):
+            return m.group(0)
+        targets.append(m.group(3))
+        return m.group(2) + ": 0"
+
+    for where, text in post.texts:
+        key = re.split(r"[\[\].]+", where.strip("'[]"))[-1]
+        if where == "'query'":
+            text = GRAPHQL.sub(inline, text)
+        elif is_thread(text) and not TEXT_KEYS.search(key) and names_thread(key):
+            targets.append(text)
+            continue
+        kept.append((where, text))
+    post.texts = kept
+    return " ".join(targets)
+
+
+def graphql_post(post, always=False):
+    """Leave out the thread ids, and settle where a request goes that names its target by id. One request can write
+    to several repositories, so it only counts as private when every id in it is from a private one."""
+    said = " ".join(text for _, text in post.texts)
+    target = drop_targets(post)
+    ids = list(dict.fromkeys(NODE_ID.findall(target + " " + said))) if target or always else []
+    if not ids:
+        return
+    with ThreadPoolExecutor(5) as pool:
+        slugs = [slug or post.slug for slug in pool.map(node_slug, ids[:MAX_IDS])] + [post.slug] * (len(ids) > MAX_IDS)
+    post.slug = next((slug for slug in slugs if slug in (None, "?") or visibility(slug) != "private"), slugs[0])
 
 
 def gh_api(cmd, args, env_repo, state):
@@ -1414,7 +1485,7 @@ def gh_api(cmd, args, env_repo, state):
     if endpoint.text.lstrip("/").startswith("graphql"):
         if not any("mutation" in t for _, t in post.texts):
             return
-        post.slug = node_slug(" ".join(t for _, t in post.texts)) or post.slug
+        graphql_post(post, always=True)
     if repo_settings(post, endpoint.text):
         state.found.append(post)
 
@@ -1444,6 +1515,8 @@ def curl_command(cmd, args, state):
                     post.unread.append("the request")
         elif flag in other:
             post.unread.append(f"the request ({flag})")
+    if re.search(r"api\.github\.com/graphql\b", url):
+        graphql_post(post)
     if repo_settings(post, url):
         state.found.append(post)
 
@@ -1474,6 +1547,10 @@ def tool_posts(tool, given, cwd):
     for key, value in json_strings(given):
         if key not in ("owner", "repo", "repository", "repo_full_name", "sha", "cwd", "repo_path", "directory"):
             post.add(f"'{key}'", value)
+    if isinstance(repo, str):
+        drop_targets(post)
+    else:                                                           # only the id says where this goes
+        graphql_post(post)
     if "repositor" in action.lower() and re.search("github", tool, re.I):
         if not isinstance(repo, str) and "create" in action.lower():
             post.slug = NEW_REPO
