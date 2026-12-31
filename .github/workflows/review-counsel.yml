@@ -11,8 +11,8 @@
 #   - `workflow_dispatch` is a maintainer-initiated act on a deliberately chosen ref — the one
 #     context where running `uses: ./` (the action at that ref) is the point, not a hole.
 #   - actions/checkout is SHA-pinned (Codex): it runs before `uses: ./` executes with the token
-#     in hand, so a retargeted mutable tag there would own the lane; same discipline as
-#     action.yml's own SHA-pinned claude-code-action.
+#     in hand, so a retargeted mutable tag there would own the lane. The action pins
+#     Claude Code as strictly, by version and hash.
 #
 # Contract: DESIGN.md's "Counsel mode (the Action)".
 name: review-pantheon-counsel
