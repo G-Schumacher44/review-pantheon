@@ -172,11 +172,15 @@ content being reviewed; not a substitute for `readonly` anywhere else.
 
 `review-gate-state.json` lives in the target repo's git folder (`.git/`, shared by all its linked
 worktrees) and bootstraps itself to `{}` on first run. Nothing is written to the working tree.
-Shape: `{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...]}}`.
+Shape: `{"<pr-number>": {"reviewed_sha": "<sha>", "agents": ["<name>", ...], "measured_from": "<base branch> <merge base>"}}`.
 
 **A recorded SHA only counts for the agents that reviewed it.** After a `pantheon counsel` run, or
 a gate run with fewer agents, `pantheon gate` still reviews the full PR. An entry with no `agents`
-list, written by 0.4.0 or earlier, also gets one full review.
+list, written by 0.4.0 or earlier, also gets one full review. A docs-only pass that skipped Apollo
+doesn't count as his.
+
+**It also only counts while the base branch and the merge base stay the same.** After you merge the base
+branch into the PR, or change its base branch, the next run reviews the full PR.
 
 **Upgrading from 0.5.2 or earlier.** Those versions kept the record in `.review-gate-state.json` at the
 root of the working tree. That file is no longer read or written, and nothing is carried over from it, so
@@ -272,8 +276,9 @@ not the merge-base, so the branch under review can't select an older policy by c
 fork point (the merge-base anchors only the *diff range*). Only three things differ between the
 modes: base resolution, the prompt header, and where the verdict goes.
 
-Two refusals worth knowing, both fail-closed:
+Three refusals worth knowing, all fail-closed:
 
+- **More than one merge base** → the run stops, for `--pr` too. Merge the base branch into yours first.
 - **`HEAD` equals the merge-base** → nothing to review. Commit first; this gate reads commits.
 - **`origin/BASE` not found locally** → fetch it first (`git fetch origin <BASE>`) or pass the
   right base. It will not silently diff against something else.

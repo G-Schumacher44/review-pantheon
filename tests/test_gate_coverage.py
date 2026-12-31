@@ -217,7 +217,8 @@ EVERY_AGENT = list(cli.KNOWN_AGENTS)
 def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Path, monkeypatch) -> None:
     """The follow-up shows only a.py, which the PR as a whole no longer touches."""
     repo, first, head = _pull_request(tmp_path, monkeypatch)
-    entry = {"reviewed_sha": first, "agents": ["artemis", "apollo"]}
+    base = _git(repo, "rev-parse", "origin/main")
+    entry = {"reviewed_sha": first, "agents": ["artemis", "apollo"], "measured_from": f"main {base}"}
     (repo / ".git/review-gate-state.json").write_text(json.dumps({"42": entry}))
     context = _review_pull_request(monkeypatch)
     assert context.diff_range == f"{first}..{head}"
@@ -257,6 +258,71 @@ def test_a_recorded_value_that_is_not_a_full_commit_id_gets_a_full_review(
     entry = {"reviewed_sha": reviewed_sha.replace("FIRST", first).replace("SHORT", first[:12]), "agents": EVERY_AGENT}
     (repo / ".git/review-gate-state.json").write_text(json.dumps({"42": entry}))
     assert _review_pull_request(monkeypatch).changed_files == ["b.py"]
+
+
+def _push(origin: Path, repo: Path, monkeypatch, base: str = "main") -> str:
+    """The PR's branch as it is now becomes PR #42's head, with ``base`` as its base branch."""
+    head = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "update-ref", "refs/pull/42/head", head)
+    launched = cli._run
+
+    def run(argv, **kwargs):
+        done = launched(argv, **kwargs)
+        if argv[0] == "gh" and argv[2] == "view":
+            done.stdout = json.dumps(json.loads(done.stdout) | {"headRefOid": head, "baseRefName": base})
+        return done
+
+    monkeypatch.setattr(cli, "_run", run)
+    return head
+
+
+@pytest.mark.parametrize("lane", ["gate", "counsel"])
+def test_a_merge_from_the_base_branch_gets_a_full_review(lane: str, tmp_path: Path, monkeypatch) -> None:
+    """New commits alone don't show how the merge was resolved."""
+    origin = _origin(tmp_path)
+    (origin / "b.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "change")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    assert _passes(lane, ["diff RANGE"], repo, head, tmp_path, monkeypatch)[0]
+    _git(origin, "checkout", "-q", "main")
+    (origin / "a.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "main moves on")
+    _git(origin, "checkout", "-q", "change")
+    _git(origin, "merge", "-q", "-s", "ours", "-m", "merge main", "main")
+    head = _push(origin, repo, monkeypatch)
+    context = _review_pull_request(monkeypatch, lane)
+    assert context.diff_range == f"{_git(origin, 'rev-parse', 'main')}...{head}"
+    assert context.changed_files == ["a.py", "b.py"]
+
+
+def test_a_new_base_branch_gets_a_full_review(tmp_path: Path, monkeypatch) -> None:
+    """Even from the same merge base: its rules can differ."""
+    origin = _origin(tmp_path)
+    _git(origin, "branch", "old", "main")
+    (origin / "b.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "change")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    assert _passes("gate", ["diff RANGE"], repo, head, tmp_path, monkeypatch)[0]
+    _push(origin, repo, monkeypatch, base="old")
+    assert _review_pull_request(monkeypatch).changed_files == ["b.py"]
+
+
+def test_a_pass_that_skipped_apollo_is_not_his(tmp_path: Path, monkeypatch, capsys) -> None:
+    origin = _origin(tmp_path)
+    (origin / "docs").mkdir()
+    (origin / "docs/conf.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "docs")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    assert _passes("gate", ["diff RANGE"], repo, head, tmp_path, monkeypatch)[0]
+    assert cli.main(["gate", "--pr", "42"]) == 0
+    assert "already reviewed" in capsys.readouterr().err
+    (origin / "a.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "code")
+    _push(origin, repo, monkeypatch)
+    assert _review_pull_request(monkeypatch).changed_files == ["a.py", "docs/conf.py"]
 
 
 def test_a_git_folder_that_git_cannot_use_stops_the_review(tmp_path: Path, monkeypatch) -> None:
@@ -433,6 +499,39 @@ def test_a_change_git_cannot_work_out_does_not_pass(lane: str, tmp_path: Path, m
     assert not passed
     if lane != "action":
         assert "git fetch --unshallow" in capsys.readouterr().err
+        return
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(tmp_path / "output"), "HEAD_SHA": head}
+    env["BASE_SHA"] = _git(repo, "rev-parse", "origin/main")
+    script = ["bash", "-eo", "pipefail", "-c", _docs_check_script()]
+    done = subprocess.run(script, cwd=repo, env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and "fetch-depth: 0" in done.stdout
+
+
+@LANES
+def test_a_change_with_two_merge_bases_does_not_pass(lane: str, tmp_path: Path, monkeypatch, capsys) -> None:
+    origin = _origin(tmp_path)
+    (origin / "b.py").write_text("one\n")
+    _git(origin, "add", ".")
+    _git(origin, "commit", "-qm", "change")
+    first = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "-q", "main")
+    (origin / "a.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "main moves on")
+    second = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "merge", "-q", "-m", "merge change", first)
+    _git(origin, "checkout", "-q", "change")
+    _git(origin, "merge", "-q", "-m", "merge main", second)
+    (origin / "b.py").write_text("two\n")
+    _git(origin, "commit", "-qam", "more")
+    repo, head = _check_out_pull_request(origin, monkeypatch)
+    assert not _passes(lane, ["diff RANGE"], repo, head, tmp_path, monkeypatch)[0]
+    if lane != "action":
+        assert "2 merge bases" in capsys.readouterr().err
+        return
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(tmp_path / "output"), "HEAD_SHA": head}
+    env["BASE_SHA"] = _git(repo, "rev-parse", "origin/main")
+    done = subprocess.run(["bash", "-c", _docs_check_script()], cwd=repo, env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and "has 2 merge bases" in done.stdout
 
 
 @LANES

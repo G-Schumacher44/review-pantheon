@@ -437,6 +437,19 @@ def _git(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess
     return _run(["git", *args], cwd=cwd)
 
 
+def _merge_base(base_sha: str, head_sha: str, repo_root: str) -> str:
+    """The commit a change is measured from. Stops unless there is exactly one: with several, no
+    single diff shows the change."""
+    found = _git(["merge-base", "--all", base_sha, head_sha], cwd=repo_root).stdout.split()
+    if len(found) != 1:
+        _die(
+            f"this change has {len(found)} merge bases with its base branch, and a review needs exactly one. Merge the "
+            "base branch into it and try again. In a shallow clone, run `git fetch --unshallow` first — UNVERIFIED, "
+            "posting nothing"
+        )
+    return found[0]
+
+
 def _changed_files(diff_range: str, repo_root: str) -> list[str]:
     """Every path a range touches, with both sides of a move (--no-renames) and submodules that
     .gitmodules says to ignore. Stops if git can't tell: an empty list means that nothing changed."""
@@ -608,7 +621,7 @@ def _load_base_pinned_gate_conf(repo_root: str, base_sha: str) -> BasePinnedGate
     if result.status == basepin.REFUSED:
         _die(
             f"refused to resolve gate.conf at base {base_sha} — a symlink escaping the "
-            "repository, or a chain exceeding the depth bound — UNVERIFIED, posting nothing"
+            "repository, a chain exceeding the depth bound, or a file git can't read — UNVERIFIED, posting nothing"
         )
     if result.status != basepin.OK:
         return cfg
@@ -771,7 +784,8 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
     if rules_refused:
         _die(
             f"refused to resolve {ctx.rules_file} at base {ctx.base_sha} — a symlink escaping "
-            "the repository, or a chain exceeding the depth bound — UNVERIFIED, posting nothing"
+            "the repository, a chain exceeding the depth bound, or a file git can't read — UNVERIFIED, "
+            "posting nothing"
         )
     rules_present = rules_content is not None
 
@@ -782,7 +796,8 @@ def _build_prompt(ctx: GateContext, agent: str, workdir: str, neutral_cwd: str) 
         if spec_refused:
             _die(
                 f"refused to resolve {ctx.spec_file} at base {ctx.base_sha} — a symlink escaping "
-                "the repository, or a chain exceeding the depth bound — UNVERIFIED, posting nothing"
+                "the repository, a chain exceeding the depth bound, or a file git can't read — UNVERIFIED, "
+                "posting nothing"
             )
         spec_present = spec_content is not None
 
@@ -1443,6 +1458,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     disallowed_tools = execution.disallowed_tools_for(execution_tier)
 
     # Docs-only detection, over the whole PR: every path involved has to be docs.
+    basis = f"{base_ref} {_merge_base(base_sha, head_sha, repo_root)}"
     changed_files = _changed_files(diff_range, repo_root)
     docs_only = _is_docs_only(changed_files, diff_range, repo_root)
 
@@ -1474,7 +1490,9 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # Branch mode keeps no state. The PR lane dedupes by head SHA so a re-run on an unchanged PR
     # is a no-op; a pre-PR gate run is always deliberate — you just committed a fix and want to
     # know if it worked — and a "nothing new to gate" refusal there would defeat the whole loop.
-    seen_sha = "" if branch_mode else state.reviewed_sha_for(gate_state, pr_number, agents)
+    # A pass that skipped Apollo doesn't count as his, so it only counts while he would be skipped again.
+    needed = [agent for agent in agents if not (agent == "apollo" and docs_only)]
+    seen_sha = "" if branch_mode else state.reviewed_sha_for(gate_state, pr_number, needed, basis)
     followup_note = ""
     if seen_sha:
         if seen_sha == head_sha:
@@ -1636,7 +1654,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         # entirely and computed the exit code purely from `overall`, landing on 0 for a green
         # verdict even when the state write had visibly failed). See pantheon.state.update_state's
         # own docstring for the full rationale and tests/test_state.py's chmod-555 live fixture.
-        state_write_ok = state.update_state(overall, pr_number, head_sha, state_file, workdir, agents)
+        reviewed_by = [agent for agent in agents if agent_data[agent].verdict != "SKIPPED"]
+        state_write_ok = state.update_state(overall, pr_number, head_sha, state_file, workdir, reviewed_by, basis)
         if not state_write_ok:
             _die(
                 f"comment posted to PR #{pr_number} but failed to persist {state_file} "

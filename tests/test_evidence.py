@@ -62,6 +62,24 @@ OPENED = {
 NOT_OPENED = {
     "nothing at all": None,
     "only a file list": ("Bash", {"command": f"{WRAPPER} diff --stat a...b"}, " src/gate.py | 2 +-\n", False),
+    "only names that read like a patch": (
+        "Bash",
+        {"command": f"{WRAPPER} diff --name-only a...b"},
+        "diff --git a/README.md b/README.md\n",
+        False,
+    ),
+    "the same, with its errors": (
+        "Bash",
+        {"command": f"{WRAPPER} diff --name-only a...b 2>&1"},
+        "diff --git a/README.md b/README.md\n",
+        False,
+    ),
+    "a folder listing": (
+        "Bash",
+        {"command": f"{WRAPPER} show abc^{{tree}}"},
+        "tree abc\n\nrename to README.md\n",
+        False,
+    ),
     "only the log": ("Bash", {"command": f"{WRAPPER} log --oneline"}, "abc src/gate.py tidy\n", False),
     "a denied diff": ("Bash", {"command": "git diff a...b"}, "Permission to use Bash has been denied.", True),
     "a failed read": ("Read", {"file_path": "/repo/src/gate.py"}, "File does not exist.", True),
@@ -118,6 +136,21 @@ def test_a_missing_or_unreadable_record_fails_closed(transcript) -> None:
 def test_an_unknown_file_list_fails_closed_and_an_empty_change_does_not() -> None:
     assert _decide(_run(OPENED["the diff"]), changed=None)["color"] == "unverified"
     assert _decide(_run(), changed=[])["color"] == "green"
+
+
+def test_a_changed_link_does_not_vouch_for_the_file_it_leads_to(tmp_path) -> None:
+    (tmp_path / "README.md").write_text("text\n")
+    (tmp_path / "notes").symlink_to("README.md")
+    read = _run(("Read", {"file_path": str(tmp_path / "README.md")}, "1\ttext", False))
+    for changed, color in (["notes"], "unverified"), (["README.md"], "green"):
+        record = evidence.RunRecord(read, changed, str(tmp_path))
+        assert verdict.decide("artemis", BLANK_SHIP, record)["color"] == color
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/a.py").write_text("one\n")
+    (tmp_path / "folder").symlink_to("other")
+    read = _run(("Read", {"file_path": str(tmp_path / "other/a.py")}, "1\tone", False))
+    record = evidence.RunRecord(read, ["folder", "folder/a.py"], str(tmp_path))
+    assert verdict.decide("artemis", BLANK_SHIP, record)["color"] == "unverified"
 
 
 def test_a_blocker_still_forces_red_without_evidence() -> None:

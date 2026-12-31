@@ -414,14 +414,16 @@ history, not here — a contract describes what's true now, not how it got that 
   working tree), and only then `git show`'s the resolved in-repo path at BASE. Its two failure
   modes are distinguished by return code on purpose — 2 is ordinary absence (an only-if-exists
   file like `DESIGN.md` falls back to "not applied"), 1 is REFUSED (an escaping or over-deep
-  chain) and is never folded into that same silent path, so a hostile symlink can't be mistaken
-  for mere absence. Fixtures: `tests/test-base-pinned-read-python.sh`,
+  chain, or a file git lists but can't read) and is never folded into that same silent path, so a
+  hostile symlink can't be mistaken for mere absence. Fixtures: `tests/test-base-pinned-read-python.sh`,
   `tests/test-prompt-assembly-python.sh`.
 
   **Follow-up state stays out of the working tree.** `review-gate-state.json` (CLI surface only, see
   "Follow-up mode" below) decides the diff range of a follow-up review, so it lives in the target
   repo's git folder, where git never puts a tracked file. A recorded value counts only if it is a full
-  commit id. There is no fallback to the file that versions before 0.5.3 kept in the working tree.
+  commit id, and only while the change still has the base branch and merge base recorded with it: new
+  commits alone don't show how a merge from the base branch was resolved. There is no fallback to the
+  file that versions before 0.5.3 kept in the working tree.
 - The consumer's own checkout step (`examples/review-gate.yml`'s `actions/checkout@v4` — the
   Action itself has no checkout step of its own to configure this on) is expected to set
   `persist-credentials: false`. That covers the checkout step's own token only (see SECURITY.md's
@@ -746,8 +748,10 @@ to predate a house rule would be reviewed without it. Note the honest limit:
 merge-base semantics (three-dot), so a review covers what the branch changed rather than what the
 base moved on to. Same construction on both lanes.
 
-Two fail-closed refusals are specific to `--branch`:
+These refusals fail closed, and the last two are specific to `--branch`:
 
+- **More than one merge base** — no single diff shows the change, so the review stops (`--pr` and the
+  Action too). Merging the base branch into the change leaves one.
 - **`HEAD` equals the merge-base** — nothing to review; commit first.
 - **`origin/BASE` missing locally** — fetch it or name the right base. It never silently diffs
   against a different base.
