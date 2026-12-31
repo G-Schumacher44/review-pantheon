@@ -1205,6 +1205,37 @@ def _resolve_branch_context(repo_root: str, base_branch: str) -> tuple[str, str,
     return "", "", branch_name, base_ref, base_sha, head_sha, diff_range
 
 
+def _repo_root() -> str:
+    """The repository pantheon was started in: the nearest folder up from here that has a ``.git``. If git
+    names any other, this stops, since every setting and file the review relies on comes from there."""
+    result = _git(["rev-parse", "--show-toplevel"])
+    if result.returncode != 0:
+        _die("not inside a git repository")
+    root = result.stdout.strip()
+    here = Path.cwd()
+    nearest = next((d for d in (here, *here.parents) if os.path.lexists(d / ".git")), None)
+    if nearest is None or not os.path.isdir(root) or not os.path.samefile(nearest, root):
+        _die(
+            f"git takes {root} for the repository, but the nearest .git is in {nearest or 'no folder above this one'}. "
+            "Run pantheon from the root of the repository — UNVERIFIED, reviewing nothing"
+        )
+    # With a .git it can't use, git can fall back to the folder itself.
+    git_dir = _git(["rev-parse", "--absolute-git-dir"], cwd=root).stdout.strip()
+    if not os.path.isdir(git_dir) or os.path.samefile(git_dir, root):
+        _die(f"git can't use the .git in {root} — UNVERIFIED, reviewing nothing")
+    return root
+
+
+def _state_file(repo_root: str) -> str:
+    """Where this clone records what it has reviewed: in the git folder that all its worktrees share,
+    never among the files under review."""
+    result = _git(["rev-parse", "--git-common-dir"], cwd=repo_root)
+    git_dir = result.stdout.strip()
+    if result.returncode != 0 or not git_dir:
+        _die("could not find this repository's git folder — UNVERIFIED, reviewing nothing")
+    return os.path.join(repo_root, git_dir, state.STATE_FILE_NAME)
+
+
 def _write_snapshot(repo_root: str, commit: str, dest: str) -> None:
     try:
         left_out = snapshot.write_tracked_files(_trusted_executable("git"), _cli_env(), repo_root, commit, dest)
@@ -1262,11 +1293,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     if not branch_mode:
         _require_bin("gh")
 
-    repo_root_result = _git(["rev-parse", "--show-toplevel"])
-    if repo_root_result.returncode != 0:
-        _die("not inside a git repository")
-    repo_root = repo_root_result.stdout.strip()
-    state_file = os.path.join(repo_root, ".review-gate-state.json")
+    repo_root = _repo_root()
+    state_file = _state_file(repo_root)
 
     # Working-tree gate.conf — ONLY model=/base_branch= (see GateConfig's own docstring for why
     # these two, and not provider=/rules_file=/spec_file=/agents=, are still sourced this way).
@@ -1297,7 +1325,8 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
                 pr_number,
                 "--json",
                 "number,title,body,headRefName,baseRefName,headRefOid,isDraft",
-            ]
+            ],
+            cwd=repo_root,
         )
         if pr_json_result.returncode != 0:
             _die(f"gh pr view {pr_number} failed — UNVERIFIED, posting nothing")
@@ -1413,11 +1442,18 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
     # Mirrors bash's own posture instead: the retired bash CLI's (removed in #29)
     # SEEN_SHA="$(jq -r ... "$STATE_FILE")" ran under `set -euo pipefail`, aborting the whole
     # script on a malformed read, before any agent ran or any comment posted.
-    # Branch mode neither reads nor writes state, so a malformed .review-gate-state.json — a
+    # Branch mode neither reads nor writes state, so a malformed state file — a
     # PR-lane artifact — must not block an offline pre-PR review, which is the mode's whole point.
     if branch_mode:
         gate_state = {}
     else:
+        old_state_file = os.path.join(repo_root, state.OLD_STATE_FILE_NAME)
+        if os.path.lexists(old_state_file) and not os.path.lexists(state_file):
+            _note(
+                f"pantheon no longer reads {state.OLD_STATE_FILE_NAME} in the working tree. It now keeps its record in "
+                f"{state_file}, so each open PR gets one full review. If an earlier version left the old file here, "
+                "you can delete it."
+            )
         try:
             gate_state = state.load_state_or_raise(state_file)
         except state.StateFileMalformed as e:
@@ -1572,7 +1608,7 @@ def run_gate(args: argparse.Namespace, forced_agents: str | None = None) -> int:
         with open(comment_file, "w", encoding="utf-8") as fh:
             fh.write(comment)
 
-        post_result = _run(["gh", "pr", "comment", pr_number, "--body-file", comment_file])
+        post_result = _run(["gh", "pr", "comment", pr_number, "--body-file", comment_file], cwd=repo_root)
         if post_result.returncode != 0:
             _die("gh pr comment failed — verdict computed but NOT posted, state not updated")
 

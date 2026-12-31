@@ -262,7 +262,7 @@ generate that per-tool entry at install time.
 
 **An entry starts the review. It never is the review.** A persona that runs inside a session works with
 that session's permissions, whatever its own file says, so nothing here could hold it to the readonly
-tier. Each entry therefore tells the session to run `pantheon`, 0.5.2 or newer, and to show what comes
+tier. Each entry therefore tells the session to run `pantheon`, 0.5.3 or newer, and to show what comes
 back. The persona's instructions stay in the `pantheon` package, and there is one implementation of the
 limits. `install.sh` generates every entry, taking the name and description from `agents/*.md`
 (rule 4), and stamps a `GENERATED` header on top.
@@ -393,7 +393,7 @@ history, not here — a contract describes what's true now, not how it got that 
   | House rules / spec (`REVIEW_RULES.md` / `DESIGN.md`) | ✅ base-pinned (`git show $BASE_SHA:path`) | ✅ base-pinned (`git show $BASE_SHA:path`) |
   | `gate.conf`'s `execution=`/`provider=`/`rules_file=`/`spec_file=`/`agents=` keys | ✅ base-pinned (all five, one `git show`+parse) | — (no `gate.conf`; these are explicit inputs, operator-typed, not PR content) |
   | `gate.conf`'s `model=`/`base_branch=` keys | ⚠️ working-tree-sourced — neither affects tool-execution breadth or which file is trusted as a judgment boundary (`model` only picks which model an already-scoped provider uses; `base_branch` is a fallback only ever consulted when `gh pr view` itself doesn't report a `baseRefName`) | — |
-  | `.review-gate-state.json` (follow-up-mode `reviewed_sha`) | ⚠️ working-tree-sourced (see "Honest limit" below) | — |
+  | `review-gate-state.json` (follow-up-mode `reviewed_sha`) | ✅ the target repo's own git folder, written only by `pantheon` | — |
   | Prompt-builder code (`pantheon.cli`, `action/lib/build_prompt.sh`, `action/lib/combine_verdicts.sh`) | ✅ this repo's own installed package | ✅ `$ACTION_PATH/...` |
   | The diff / file contents under review | untrusted **by design** — this is the data the gate exists to evaluate; never treated as instructions (`agents/*.md`'s "Untrusted data, not instructions") | same |
 
@@ -418,19 +418,10 @@ history, not here — a contract describes what's true now, not how it got that 
   for mere absence. Fixtures: `tests/test-base-pinned-read-python.sh`,
   `tests/test-prompt-assembly-python.sh`.
 
-  **Honest limit on the sweep.** `.review-gate-state.json` (CLI-surface-only — see "Follow-up
-  mode" below; git-ignored only via the `install.sh`/Way-A path, see
-  [CLI.md](docs/CLI.md#the-state--follow-up-model) for the other paths) is read from the target
-  repo's working tree to decide the incremental diff range for a follow-up review. In the
-  specific scenario where a maintainer runs `gh pr checkout <n>` before invoking `pantheon gate`
-  (the same local-review habit that motivated base-pinning `gate.conf`'s `execution=` key), a PR
-  that force-adds a crafted `.review-gate-state.json` could in principle narrow the diff range
-  Artemis is shown. Left open rather than base-pinned here: it requires a visibly unusual act
-  (committing a normally-ignored — where it IS ignored — dotfile) that a reviewing agent, or a
-  human skimming the file list, is likely to flag on its own, it only affects the CLI surface's
-  human-operated incremental mode (not the fail-closed-by-default CI gate), and base-pinning it
-  would need to special-case follow-up mode's whole "what changed since I last looked" premise.
-  Tracked as a known, accepted gap rather than silently unswept.
+  **Follow-up state stays out of the working tree.** `review-gate-state.json` (CLI surface only, see
+  "Follow-up mode" below) decides the diff range of a follow-up review, so it lives in the target
+  repo's git folder, where git never puts a tracked file. A recorded value counts only if it is a full
+  commit id. There is no fallback to the file that versions before 0.5.3 kept in the working tree.
 - The consumer's own checkout step (`examples/review-gate.yml`'s `actions/checkout@v4` — the
   Action itself has no checkout step of its own to configure this on) is expected to set
   `persist-credentials: false`. That covers the checkout step's own token only (see SECURITY.md's
@@ -711,10 +702,9 @@ history, not here — a contract describes what's true now, not how it got that 
 Re-reviewing a PR after new commits reviews `last_reviewed_sha..head`, and the prompt tells the
 agent to read its own prior PR comment instead of re-auditing from scratch. Under `readonly` the
 agent has no way to fetch that comment, so the review covers only the new commits. Reviewed SHAs are
-tracked in `.review-gate-state.json` (bootstraps empty; git-ignored only via the `install.sh`
-Way-A path — see [CLI.md](docs/CLI.md#the-state--follow-up-model) for the other install paths),
-written by `pantheon.state.update_state()` **only for a green or yellow overall outcome** — a red
-or UNVERIFIED result (a transient provider timeout, a malformed model response, anything that
+tracked in `review-gate-state.json` in the target repo's git folder (bootstraps empty — see
+[CLI.md](docs/CLI.md#the-state--follow-up-model)), written by `pantheon.state.update_state()` **only for a
+green or yellow overall outcome** — a red or UNVERIFIED result (a transient provider timeout, a malformed model response, anything that
 didn't actually gate the PR) leaves the file untouched, so the next run retries from the last
 SUCCESSFULLY recorded SHA (the full PR only if there was never one) instead of treating a failed
 run as if it had reviewed anything — see `tests/test-state-persistence-python.sh` for the fixture

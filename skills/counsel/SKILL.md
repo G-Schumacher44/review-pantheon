@@ -30,7 +30,7 @@ shape exists) is the convention this tier is designed around, not an access rest
 ## Invoking it
 
 - **In a Claude Code session** (after `install.sh --claude`): `/counsel <reference>` runs `pantheon
-  counsel` on it and synthesizes the verdicts. Always run them through `pantheon`, 0.5.2 or newer, never
+  counsel` on it and synthesizes the verdicts. Always run them through `pantheon`, 0.5.3 or newer, never
   by taking on a persona in the session: `pantheon` gives the reviewers read limits that a session doesn't.
 - **From the CLI**: `pantheon counsel --branch` runs all three on the current branch's diff, prints
   the verdicts and posts nothing. It reads committed changes, so a plan has to be committed first;

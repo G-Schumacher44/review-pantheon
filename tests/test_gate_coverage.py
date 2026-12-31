@@ -15,6 +15,7 @@ import pytest
 from pantheon import cli, render, state
 
 ROOT = Path(__file__).resolve().parent.parent
+COMMIT = "c0ffee" + "0" * 34
 GIT_ID = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
 
 
@@ -120,21 +121,21 @@ def test_the_cli_and_the_action_list_changed_files_the_same_way() -> None:
 
 def test_a_counsel_pass_does_not_count_as_a_gate_pass(tmp_path: Path) -> None:
     path = str(tmp_path / ".review-gate-state.json")
-    assert state.update_state("green", "42", "abc", path, str(tmp_path), ["socrates", "diogenes", "plato"])
+    assert state.update_state("green", "42", COMMIT, path, str(tmp_path), ["socrates", "diogenes", "plato"])
     recorded = state.load_state(path)
     assert state.reviewed_sha_for(recorded, "42", ["artemis", "apollo"]) is None
-    assert state.reviewed_sha_for(recorded, "42", ["socrates", "diogenes", "plato"]) == "abc"
+    assert state.reviewed_sha_for(recorded, "42", ["socrates", "diogenes", "plato"]) == COMMIT
 
 
 def test_a_partial_panel_does_not_count_for_the_full_one(tmp_path: Path) -> None:
     path = str(tmp_path / ".review-gate-state.json")
-    assert state.update_state("yellow", "42", "abc", path, str(tmp_path), ["artemis"])
+    assert state.update_state("yellow", "42", COMMIT, path, str(tmp_path), ["artemis"])
     recorded = state.load_state(path)
     assert state.reviewed_sha_for(recorded, "42", ["artemis", "apollo"]) is None
-    assert state.reviewed_sha_for(recorded, "42", ["artemis"]) == "abc"
+    assert state.reviewed_sha_for(recorded, "42", ["artemis"]) == COMMIT
 
 
-@pytest.mark.parametrize("entry", [{"reviewed_sha": "abc"}, {"reviewed_sha": "abc", "agents": "artemis apollo"}])
+@pytest.mark.parametrize("entry", [{"reviewed_sha": COMMIT}, {"reviewed_sha": COMMIT, "agents": "artemis apollo"}])
 def test_an_entry_that_does_not_list_its_agents_gets_a_full_review(entry: dict) -> None:
     assert state.reviewed_sha_for({"42": entry}, "42", ["artemis", "apollo"]) is None
 
@@ -143,9 +144,10 @@ class _Launched(Exception):
     pass
 
 
-def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Path, monkeypatch) -> None:
-    """The PR changes a.py and b.py, then puts a.py back. The follow-up shows only a.py, which the PR
-    as a whole no longer touches."""
+def _pull_request(tmp_path: Path, monkeypatch, state_entry: dict | None = None) -> tuple[Path, str, str]:
+    """A clone with PR #42 checked out, and the PR's two commits. The PR changes a.py and b.py, then
+    puts a.py back. ``state_entry`` is what the PR's last commit adds as ``.review-gate-state.json``;
+    ``FIRST`` in it stands for the PR's first commit."""
     origin, repo = tmp_path / "origin", tmp_path / "repo"
     origin.mkdir()
     _git(origin, "init", "-q", "-b", "main")
@@ -158,34 +160,160 @@ def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Pat
     (origin / "a.py").write_text("two\n")
     (origin / "b.py").write_text("two\n")
     _git(origin, "commit", "-qam", "change both")
-    seen = _git(origin, "rev-parse", "HEAD")
+    first = _git(origin, "rev-parse", "HEAD")
     (origin / "a.py").write_text("one\n")
+    if state_entry is not None:
+        (origin / ".review-gate-state.json").write_text(json.dumps({"42": state_entry}).replace("FIRST", first))
+        _git(origin, "add", "-f", ".review-gate-state.json")
     _git(origin, "commit", "-qam", "put a.py back")
     head = _git(origin, "rev-parse", "HEAD")
     _git(origin, "update-ref", "refs/pull/42/head", head)
-    entry = {"reviewed_sha": seen, "agents": ["artemis", "apollo"]}
-    (repo / ".review-gate-state.json").write_text(json.dumps({"42": entry}))
+    _git(repo, "fetch", "-q", "origin", "refs/pull/42/head")
+    _git(repo, "checkout", "-q", "--detach", "FETCH_HEAD")
 
     pr = {"number": 42, "title": "t", "body": "", "headRefName": "change", "baseRefName": "main", "headRefOid": head}
     real_run = cli._run
 
     def run(argv, **kwargs):
         if argv[0] == "gh":
+            assert (Path(kwargs["cwd"]) / ".git").exists()
             return subprocess.CompletedProcess(argv, 0, json.dumps(pr), "")
         return real_run(argv, **kwargs)
-
-    def launch(*args, **kwargs):
-        raise _Launched(next(a for a in [*args, *kwargs.values()] if isinstance(a, cli.GateContext)))
 
     monkeypatch.chdir(repo)
     monkeypatch.setattr(cli, "_run", run)
     monkeypatch.setattr(cli, "_require_bin", lambda name: None)
+    return repo, first, head
+
+
+def _review_pull_request(monkeypatch, command: str = "gate") -> cli.GateContext:
+    """The context ``<command> --pr 42`` hands its agents."""
+
+    def launch(*args, **kwargs):
+        raise _Launched(next(a for a in [*args, *kwargs.values()] if isinstance(a, cli.GateContext)))
+
     monkeypatch.setattr(cli, "_run_agent", launch)
     with pytest.raises(_Launched) as launched:
-        cli.run_gate(cli.build_parser().parse_args(["gate", "--pr", "42"]))
-    context = launched.value.args[0]
-    assert context.diff_range.startswith(seen)
+        cli.main([command, "--pr", "42"])
+    return launched.value.args[0]
+
+
+EVERY_AGENT = list(cli.KNOWN_AGENTS)
+
+
+def test_a_follow_up_is_checked_against_the_files_in_its_own_range(tmp_path: Path, monkeypatch) -> None:
+    """The follow-up shows only a.py, which the PR as a whole no longer touches."""
+    repo, first, _ = _pull_request(tmp_path, monkeypatch)
+    entry = {"reviewed_sha": first, "agents": ["artemis", "apollo"]}
+    (repo / ".git/review-gate-state.json").write_text(json.dumps({"42": entry}))
+    context = _review_pull_request(monkeypatch)
+    assert context.diff_range.startswith(first)
     assert context.changed_files == ["a.py"]
+
+
+@pytest.mark.parametrize("command", ["gate", "counsel"])
+def test_a_state_file_in_the_pull_request_changes_nothing(command: str, tmp_path: Path, monkeypatch) -> None:
+    _pull_request(tmp_path, monkeypatch, state_entry={"reviewed_sha": "FIRST", "agents": EVERY_AGENT})
+    context = _review_pull_request(monkeypatch, command)
+    assert context.diff_range == "refs/review-gate/base...refs/review-gate/head"
+    assert context.changed_files == [".review-gate-state.json", "b.py"]
+    assert context.followup_note == ""
+
+
+@pytest.mark.parametrize("command", ["gate", "counsel"])
+def test_a_state_file_left_in_the_working_tree_changes_nothing(
+    command: str, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Even one that says this very commit was reviewed. The notice about it shows once."""
+    repo, _, head = _pull_request(tmp_path, monkeypatch)
+    old = repo / ".review-gate-state.json"
+    old.write_text(json.dumps({"42": {"reviewed_sha": head, "agents": EVERY_AGENT}}))
+    before = old.read_bytes()
+    assert _review_pull_request(monkeypatch, command).changed_files == ["b.py"]
+    assert "no longer reads" in capsys.readouterr().err
+    assert _review_pull_request(monkeypatch, command).changed_files == ["b.py"]
+    assert "no longer reads" not in capsys.readouterr().err
+    assert old.read_bytes() == before
+
+
+@pytest.mark.parametrize("reviewed_sha", ["HEAD", "FIRST^{commit}", "FIRST~0", "FIRST\n", "SHORT"])
+def test_a_recorded_value_that_is_not_a_full_commit_id_gets_a_full_review(
+    reviewed_sha: str, tmp_path: Path, monkeypatch
+) -> None:
+    repo, first, _ = _pull_request(tmp_path, monkeypatch)
+    entry = {"reviewed_sha": reviewed_sha.replace("FIRST", first).replace("SHORT", first[:12]), "agents": EVERY_AGENT}
+    (repo / ".git/review-gate-state.json").write_text(json.dumps({"42": entry}))
+    assert _review_pull_request(monkeypatch).changed_files == ["b.py"]
+
+
+def test_a_git_folder_that_git_cannot_use_stops_the_review(tmp_path: Path, monkeypatch) -> None:
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path)], check=True, capture_output=True)
+    _git(tmp_path, "config", "core.bare", "false")
+    _git(tmp_path, "config", "core.worktree", ".")
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(cli.GateError, match="can't use the .git"):
+        cli._repo_root()
+
+
+def test_without_a_git_folder_nothing_is_reviewed(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cli, "_git", lambda args, cwd=None: subprocess.CompletedProcess(args, 128, "", ""))
+    with pytest.raises(cli.GateError, match="git folder"):
+        cli._state_file(str(tmp_path))
+
+
+@pytest.mark.parametrize("mode", ["--pr=42", "--branch=main"])
+@pytest.mark.parametrize("worktree", [".", "..", "../../origin"])
+def test_only_the_enclosing_repository_is_used(mode: str, worktree: str, tmp_path: Path, monkeypatch, capsys) -> None:
+    """A folder that is laid out like a repository of its own doesn't stand in for the one around it."""
+    repo, _, head = _pull_request(tmp_path, monkeypatch)
+    inner = repo / "inner"
+    subprocess.run(["git", "init", "-q", "--bare", str(inner)], check=True, capture_output=True)
+    _git(inner, "config", "core.bare", "false")
+    _git(inner, "config", "core.worktree", worktree)
+    entry = {"reviewed_sha": head, "agents": EVERY_AGENT}
+    (inner / "review-gate-state.json").write_text(json.dumps({"42": entry}))
+    monkeypatch.chdir(inner)
+    launched = []
+    monkeypatch.setattr(
+        cli,
+        "_run_agent",
+        lambda agent, ctx, *rest: (
+            launched.append(ctx) or render.AgentRenderData(color="red", verdict="STOP", top="", findings_json={})
+        ),
+    )
+    assert cli.main(["gate", mode]) == 1
+    if worktree != "..":
+        assert launched == []
+        assert "from the root of the repository" in capsys.readouterr().err
+    else:
+        assert launched[0].repo_root == str(repo)
+        assert launched[0].changed_files == ["b.py"]
+
+
+@pytest.mark.parametrize("command", ["gate", "counsel"])
+@pytest.mark.parametrize("where", ["clone", "subfolder", "linked worktree"])
+def test_a_passing_review_is_recorded_outside_the_working_tree(
+    command: str, where: str, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    repo, _, head = _pull_request(tmp_path, monkeypatch)
+    here = repo
+    if where == "linked worktree":
+        here = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-q", "--detach", str(here), "HEAD")
+    elif where == "subfolder":
+        (repo / "sub").mkdir()
+    monkeypatch.chdir(here / "sub" if where == "subfolder" else here)
+    passed = render.AgentRenderData(color="green", verdict="SHIP", top="", findings_json={})
+    monkeypatch.setattr(cli, "_run_agent", lambda *args, **kwargs: passed)
+    assert cli.main([command, "--pr", "42"]) == 0
+    recorded = json.loads((repo / ".git/review-gate-state.json").read_text())
+    assert recorded["42"]["reviewed_sha"] == head
+    assert _git(here, "status", "--porcelain", "--ignored") == ""
+    capsys.readouterr()
+    monkeypatch.chdir(repo)
+    assert cli.main([command, "--pr", "42"]) == 0
+    assert "already reviewed" in capsys.readouterr().err
 
 
 def _launched_with(tmp_path: Path, monkeypatch, *flags: str, conf: str = "", branch_conf: str = "") -> cli.GateContext:
