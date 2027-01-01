@@ -60,6 +60,9 @@ checksummed release instead of dev's current HEAD — see this script's header c
 EOF
 }
 
+# This script's own file, if it has one.
+SCRIPT_FILE="${BASH_SOURCE[0]:-}"
+
 REPO_OWNER="G-Schumacher44"
 REPO_NAME="review-pantheon"
 
@@ -91,10 +94,10 @@ resolve_real_dir() {
 
 # detect_local_src — prints the repo root IF this script is running from inside a real
 # review-pantheon checkout (pantheon/, agents/, and pyproject.toml present as siblings). Fails
-# (no output, nonzero) when read from a pipe (curl | bash leaves BASH_SOURCE[0] unset) or when
+# (no output, nonzero) when read from a pipe (curl | bash leaves SCRIPT_FILE empty) or when
 # run standalone without those alongside it.
 detect_local_src() {
-  local src="${BASH_SOURCE[0]:-}"
+  local src="$SCRIPT_FILE"
   [[ -n "$src" && -f "$src" ]] || return 1
   local dir
   dir="$(resolve_real_dir "$src")" || return 1
@@ -384,7 +387,7 @@ main() {
 
   PANTHEON_VENV="$PREFIX/venv"
   note "creating/updating the pantheon package venv at $PANTHEON_VENV"
-  python3 -m venv "$PANTHEON_VENV" || die "python3 -m venv $PANTHEON_VENV failed"
+  python3 -I -m venv "$PANTHEON_VENV" || die "python3 -m venv $PANTHEON_VENV failed"
   if "$PANTHEON_VENV/bin/pip" install --quiet --upgrade-strategy only-if-needed "$SRC_ROOT"; then
     note "installed the pantheon package into $PANTHEON_VENV (pip install $SRC_ROOT)"
   else

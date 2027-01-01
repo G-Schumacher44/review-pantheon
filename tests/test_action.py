@@ -73,6 +73,25 @@ def test_a_pull_request(repo, claude, act) -> None:
     assert not [name for name in seen["env"] if name.startswith(("GITHUB", "RUNNER", "PANTHEON"))]
 
 
+def test_the_base_comes_from_the_checkout(repo, claude, act) -> None:
+    named = repo.git("rev-parse", "origin/main")
+    repo.base({"REVIEW_RULES.md": "NEW RULE\n", "calc.py": "x = 'base'\n"})
+    repo.change({"new.py": "y = 1\n"})
+    repo.change({"calc.py": "def add(a, b):\n    return a + b\n"})
+    repo.git("branch", "-f", "main", named)
+    code, log, _, comment = act(lambda e: e["pull_request"]["base"].update(sha=named))
+    assert code == 0 and "NEW RULE" in claude.seen("artemis")["prompt"], log
+    assert "-x = 'base'" in str(claude.answers("artemis"))
+    assert "Reviewed as a change to 'main'." in comment
+
+
+def test_a_pull_request_with_nothing_new_says_so(repo, claude, act) -> None:
+    repo.change({"calc.py": "x = 1\n"})
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    code, log, outputs, _ = act()
+    assert code == 1 and "every commit here is already on main" in log and not outputs
+
+
 def test_the_settings_of_a_workflow_are_used(repo, claude, act) -> None:
     persona = (ROOT / "agents/apollo.md").read_text(encoding="utf-8") + "MY PERSONA\n"
     repo.base({"MY_RULES.md": "MY RULE\n", "MY_SPEC.md": "MY SPEC\n", "team/apollo.md": persona})
@@ -104,9 +123,11 @@ def test_a_fork_is_not_reviewed(repo, claude, act, fork) -> None:
 @pytest.mark.parametrize(
     ("break_it", "said"),
     [
-        (lambda e: e["pull_request"]["base"].update(sha="--output=x"), "no usable commit id at pull_request.base.sha"),
+        (lambda e: e["pull_request"]["head"].update(sha="--output=x"), "no usable commit id at pull_request.head.sha"),
+        (lambda e: e["pull_request"]["base"].update(ref="gone"), "origin/gone isn't in this checkout. Set fetch-depth"),
+        (lambda e: e["pull_request"]["base"].update(ref=None), "doesn't say which branch to compare with"),
         (lambda e: e["pull_request"]["head"].update(sha="1" * 40), "In a shallow clone, fetch the rest first"),
-        (lambda e: e.clear(), "default branch"),
+        (lambda e: e.clear(), "doesn't say which branch to compare with"),
     ],
 )
 def test_a_review_that_cannot_start_fails_the_gate_and_not_counsel(repo, act, break_it, said) -> None:
@@ -134,7 +155,7 @@ def test_counsel_started_by_hand_on_a_branch(repo, claude, act) -> None:
     assert comment.startswith("> **🔭 review-pantheon counsel — advisory, not a gate.**")
     assert all(f"| {agent} |" in comment for agent in review.COUNSEL_AGENTS) and "| artemis |" not in comment
     prompt = claude.seen("plato")["prompt"]
-    assert "NEW RULE" in prompt and "OLD RULE" not in prompt and "no pull request yet" in prompt
+    assert "NEW RULE" in prompt and "OLD RULE" not in prompt and "no pull request title" in prompt
     assert "MOVED ON" not in claude.answers("plato")[0]["content"][0]["text"]
 
 
@@ -177,6 +198,10 @@ def test_the_step_with_the_model_has_no_github_token_and_the_other_way_round() -
     for secret in ("claude_code_oauth_token", "anthropic_api_key"):
         assert secret not in comment_step + _step("Install Claude Code") + _step("Enforce gate result")
     assert ACTION.count("github.token }}") == 1
+
+
+def test_the_comment_step_names_its_repository() -> None:
+    assert "GH_REPO: ${{ github.repository }}" in _step("Post the comment")
 
 
 def test_every_setting_of_a_workflow_reaches_the_review() -> None:
@@ -313,6 +338,14 @@ def _starters() -> dict[str, str]:
         "install.sh": install[start : install.index("\nEOF", start)],
         "README.md": readme[readme.index("```yaml\nname: review-pantheon") :].split("\n```\n")[0],
     }
+
+
+@pytest.mark.parametrize(
+    "name", ["examples/review-gate.yml", "install.sh", "README.md", ".github/workflows/review-gate.yml"]
+)
+def test_the_gate_workflows_list_the_types_they_need(name) -> None:
+    types = re.findall(r"^    types: \[(.*)\]$", (ROOT / name).read_text(encoding="utf-8"), re.M)
+    assert types and all({"opened", "synchronize", "reopened", "edited"} <= set(t.split(", ")) for t in types)
 
 
 @pytest.mark.parametrize("name", ["examples/review-gate.yml", "install.sh", "README.md"])

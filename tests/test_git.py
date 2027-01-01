@@ -26,8 +26,9 @@ def test_the_environment_is_not_passed_on(monkeypatch, repo, tmp_path) -> None:
         monkeypatch.setenv(name, str(tmp_path / "written"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     allowed = {"GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_OPTIONAL_LOCKS", "GIT_NO_LAZY_FETCH"}
-    allowed |= {"GIT_NO_REPLACE_OBJECTS", "GIT_TERMINAL_PROMPT", "PATH", "PAGER", "HOME"}
+    allowed |= {"GIT_NO_REPLACE_OBJECTS", "GIT_GRAFT_FILE", "GIT_TERMINAL_PROMPT", "PATH", "PAGER", "HOME"}
     assert set(git.clean_env()) <= allowed
+    assert git.output(["config", "core.commitGraph"], cwd=str(repo.path)) == b"false\n"
     assert git.output(["rev-parse", "HEAD"], cwd=str(repo.path)).decode().strip() == head
     assert not (tmp_path / "written").exists()
 

@@ -6,8 +6,8 @@ Every flag, every `gate.conf` key, exit codes, and examples. To install it and t
 ## Commands
 
 ```
-pantheon gate --branch [BASE] [--agents "artemis apollo"] [--dry-run]
-pantheon counsel --branch [BASE] [--dry-run]
+pantheon gate --branch [BASE] [--commit COMMIT] [--agents "artemis apollo"] [--dry-run]
+pantheon counsel --branch [BASE] [--commit COMMIT] [--dry-run]
 pantheon --version
 ```
 
@@ -15,11 +15,12 @@ pantheon --version
 - **`pantheon counsel`** runs the three counsel agents, Socrates, Diogenes and Plato, and ignores
   `gate.conf`'s `agents=`.
 
-Both review the branch you are on, before any pull request exists. They print the verdict and post nothing.
+Both review the branch you are on, or the commit you name with `--commit`. No pull request is needed. They print the verdict and post nothing.
 
 | Flag | Default | What it does |
 |---|---|---|
 | `--branch [BASE]` | the remote's default branch | Required. Reviews what your branch adds to `origin/BASE`. |
+| `--commit COMMIT` | the branch you are on | Reviews that commit and what led to it. Nothing is checked out. |
 | `--agents "a b"` | `gate.conf`'s `agents=`, else `artemis apollo` | Which agents to run, out of `artemis apollo socrates diogenes plato`. `gate` only. |
 | `--dry-run` | off | Does everything up to calling a model. Costs nothing and exits 0. |
 | `-h`, `--help` | | Prints usage. |
@@ -50,12 +51,16 @@ It stops with an explanation if:
 
 If you have uncommitted changes, it warns and leaves them out.
 
-**A pull request on your own machine.** Check it out and name the branch it goes into:
+**A pull request on your own machine.** Fetch it, and name the branch it goes into and the commit. For pull
+request 42 into `main`:
 
 ```bash
-gh pr checkout 42
-pantheon gate --branch main
+git fetch origin && git fetch origin +pull/42/head:refs/pantheon/42 &&
+  pantheon gate --branch main --commit refs/pantheon/42
 ```
+
+Don't check out a pull request that you haven't read in a folder where an editor or an AI session is open.
+Those pick up settings from the files they find, and some settings run commands.
 
 The result stays in your terminal. To have pull requests reviewed and commented on, use the
 [GitHub Action](SETUP.md#way-c--published-action-zero-repo-footprint-action-only).
@@ -126,7 +131,7 @@ Counsel is meant for a person to weigh, so don't wire it into a check that block
 
 | You used | Now |
 |---|---|
-| `--pr <n>` | `gh pr checkout <n>`, then `--branch <its base>`. Or the GitHub Action, which also comments. |
+| `--pr <n>` | Fetch it and use `--commit`, as [above](#what-gets-reviewed). Or the GitHub Action, which also comments. |
 | `--execution trusted`, `execution=trusted` | Every review is read-only. The flag stops with a message, and the `gate.conf` line only prints a note. |
 | `--provider codex`, `gemini` or `cursor`, and `provider=` | Claude Code only, because the others can't be limited to reading the repo. Any other name stops the run, in `gate.conf` too. |
 | `base_branch=` | `--branch <BASE>`. |

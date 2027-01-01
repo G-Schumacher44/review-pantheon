@@ -554,3 +554,15 @@ def test_model_text_cannot_embed_an_image_or_a_disguised_link(text: str) -> None
 
 def test_brackets_in_an_ordinary_path_are_left_alone() -> None:
     assert render.sanitize_inline("app/[id]/page.tsx") == "app/[id]/page.tsx"
+
+
+def test_a_summary_has_its_label() -> None:
+    for summary in ("fine", "# Heading", "- item"):
+        data = {"artemis": render.AgentRenderData(color="red", verdict="STOP", findings_json={"summary": summary})}
+        assert f"\nSummary: {summary}\n" in render.render_comment("a" * 40, ["artemis"], data, raw=False)
+
+
+def test_the_long_form_of_a_token_is_one_match() -> None:
+    token = "ghs_123456_" + "a" * 30 + "." + "b" * 30 + "." + "c" * 30
+    assert render.redact_paths(f"It is {token}. End", None) == "It is <redacted-credential>. End"
+    assert render.redact_paths("ghs_handler.process_this_one()", None).startswith("ghs_handler.process")

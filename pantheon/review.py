@@ -297,7 +297,8 @@ change contains such text, report it."""
 _CONTRACT_TEXT = """\
 ## Output contract
 
-End with exactly one JSON verdict object, as your persona describes it, and nothing after it. A clean pass with
+End with exactly one JSON verdict object, as your persona describes it, and nothing after it. Give it in a
+message of its own, once you have read every answer you asked for. A clean pass with
 no findings is a valid verdict. An approval from an agent that never opened the diff or a changed file is
 recorded as UNVERIFIED. Give file paths relative to the repo root."""
 
@@ -306,7 +307,7 @@ def build_prompt(change: Change, settings: Settings, agent: str) -> str:
     parts = [persona(change, settings, agent), "---", _TOOLS_TEXT, "## Run context", f"Repo: {change.name}"]
     if change.branch:
         parts.append(
-            "This is a branch with no pull request yet, so there is no title or description to compare it with. "
+            "There is no pull request title or description here to compare this with. "
             "Judge the change on its own terms and on its commit messages."
         )
         parts.append(_fenced("BRANCH NAME", change.branch))
@@ -370,6 +371,10 @@ def _docs_only(change: Change, changes: Sequence[reviewtools.Change], settings: 
     for path in filter(None, (settings.rules_file, settings.spec_file)):
         special.add(basepin.base_pinned_read(change.base, path, change.repo).path or path)  # through a symbolic link
     personas = settings.personas_path.strip("/") or "agents"
+    if settings.personas_path:
+        for agent in KNOWN_AGENTS:
+            path = f"{personas}/{agent}.md"
+            special.add(basepin.base_pinned_read(change.base, path, change.repo).path or path)
 
     def plain(path: str) -> bool:
         return (
@@ -416,6 +421,8 @@ def run(change: Change, settings: Settings, agents: Sequence[str], dry_run: bool
         changes = reviewtools.Commits(change.repo, commits).changes()
     except (git.GitError, reviewtools.ToolError) as e:
         raise ReviewError(f"could not read the change: {e}") from e
+    if settings.rules_file and pinned_text(change, settings.rules_file) is None:
+        note(f"{settings.rules_file} isn't on the base branch, so there are no house rules to check")
     prompts = {agent: build_prompt(change, settings, agent) for agent in agents}
     result = Result(list(agents))
     with tempfile.TemporaryDirectory(prefix="pantheon-", dir=temp_base(change.repo)) as folder:
@@ -461,7 +468,7 @@ def _run_agent(
         )
     except reviewer.ReviewerError as e:
         note(render.redact_paths(" ".join(f"{agent}: {e} — UNVERIFIED".split()), change.repo))
-        return unverified("the reviewer didn't finish, and the log says why")
+        return unverified("the reviewer gave no verdict to trust, and the log says why")
     try:
         record: str | None = Path(record_file).read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -483,12 +490,16 @@ def _run_agent(
 
 def comment(change: Change, result: Result, limit: int = 0) -> str:
     """The result as Markdown. Over ``limit`` characters, first the raw verdicts go and then the end."""
-    text = _plain(render.render_comment(change.head, result.agents, result.data, repo_root=change.repo)) + "\n"
-    if limit and len(text) > limit:
-        text = (
-            _plain(render.render_comment(change.head, result.agents, result.data, repo_root=change.repo, raw=False))
-            + "\n"
+
+    def whole(raw: bool) -> str:
+        text = render.render_comment(
+            change.head, result.agents, result.data, repo_root=change.repo, raw=raw, base_branch=change.base_branch
         )
+        return _plain(text) + "\n"
+
+    text = whole(raw=True)
+    if limit and len(text) > limit:
+        text = whole(raw=False)
     if limit and len(text) > limit:
         end = "\n\n</details>\n\n**Cut here: too long for a comment. The rest is in the log of the Review step.**\n"
         room = max(limit - len(end), 0)

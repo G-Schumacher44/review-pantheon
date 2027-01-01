@@ -223,6 +223,10 @@ class Watch:
     def __init__(self) -> None:
         self.started = False
         self.result: dict[str, Any] | None = None
+        self.early = False  # whether the verdict came before the answers to the reviewer's own calls
+        self._answered = False
+        self._waiting: set[str] = set()
+        self._asked_in: object = ""  # the message that holds the reviewer's latest call
         self._foreign: dict[str, str] = {}
 
     def see(self, message: Any) -> None:
@@ -235,8 +239,10 @@ class Watch:
         elif kind in ("assistant", "user", "result"):
             if not self.started and kind != "result":
                 raise ReviewerError("Claude Code didn't say which tools it offers, so the review was stopped")
+            inner = message.get("message")
+            number = inner.get("id") if isinstance(inner, dict) else None
             for block in _blocks(message):
-                self._check_block(block)
+                self._check_block(block, number)
             if kind == "result":
                 self.result = message
 
@@ -255,13 +261,24 @@ class Watch:
                 "organization limits MCP servers, it has to allow one named 'pantheon'"
             )
 
-    def _check_block(self, block: dict) -> None:
-        if block.get("type") == "tool_use" and block.get("name") not in TOOLS | {ANSWER_TOOL}:
-            self._foreign[str(block.get("id"))] = str(block.get("name"))
-        elif block.get("type") == "tool_result" and not block.get("is_error"):
-            name = self._foreign.get(str(block.get("tool_use_id")))
-            if name is not None:
-                raise ReviewerError(f"the reviewer got an answer from '{name}', a tool it must not have")
+    def _check_block(self, block: dict, number: object) -> None:
+        if block.get("type") == "tool_use":
+            name = block.get("name")
+            if name == ANSWER_TOOL:
+                # The verdict has to be a message of its own, as the output contract says.
+                together = number == self._asked_in
+                self._answered, self.early = True, together or bool(self._waiting)
+            elif name in TOOLS:
+                self._waiting.add(str(block.get("id")))
+                self._asked_in = number
+                self.early = self._answered
+            else:
+                self._foreign[str(block.get("id"))] = str(name)
+        elif block.get("type") == "tool_result":
+            self._waiting.discard(str(block.get("tool_use_id")))
+            foreign = self._foreign.get(str(block.get("tool_use_id")))
+            if foreign is not None and not block.get("is_error"):
+                raise ReviewerError(f"the reviewer got an answer from '{foreign}', a tool it must not have")
 
 
 def _blocks(message: dict) -> list[dict]:
@@ -333,6 +350,8 @@ def run(prompt: str, *, model: str, repo: str, spec_file: str, scratch: str, tim
         detail = result.get("result") if isinstance(result.get("result"), str) else ""
         detail = " ".join((detail or said).split())[:300]
         raise ReviewerError("Claude Code gave no verdict" + (f": {detail}" if detail else ""))
+    if watch.early:
+        raise ReviewerError("the reviewer's verdict wasn't a message of its own, after the answers it asked for")
     try:
         return jqjson.dumps(verdict, ensure_ascii=True)
     except RecursionError:

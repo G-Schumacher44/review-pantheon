@@ -39,8 +39,7 @@ contract; don't draft a contract around an approach that hasn't been chosen yet.
   keeps a reviewer from assuming everything got the same scrutiny.
 - **Security posture, scoped to what's actually implemented.** State honest limits inline, next
   to the claim they qualify — not as a disclaimer paragraph at the end nobody reads against the
-  specific mechanism it limits. `DESIGN.md`'s security section pairs every mitigation with what
-  it does *not* close (e.g. "raises the bar... rather than making [compromise] impossible").
+  specific mechanism it limits. `DESIGN.md`'s security section ends with what the design doesn't do.
 - **A deliberately-absent list.** What you are explicitly NOT building, and why — this heads off
   both "why doesn't it do X" questions and scope creep from a well-meaning contributor filling
   the gap unasked. See `DESIGN.md`'s "Deliberately absent."

@@ -428,6 +428,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 — resolved via gh api repos/actions/checkout/git/ref/tags/v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # action.yml needs base...head to compute the diff, same as review.yml
 
       - name: Set up Python
