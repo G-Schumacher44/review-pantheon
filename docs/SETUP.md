@@ -58,8 +58,9 @@ or newer. Idempotent — see
 `install.sh`'s own header comment and the README's [Quick start](../README.md#quick-start).
 A re-run refreshes the generated workflow, and the agent, skill and command files that an earlier release
 installed for `--claude`, `--cursor`, `--codex` or `--gemini`, unless you edited them. It never overwrites
-any other file that differs from the shipped one. It lists those, so delete them and re-run to get the
-new versions.
+any other file that differs from the shipped one. It lists those. To get the new version of one, delete it and
+re-run, but keep a file that holds your own rules or changes. Just after a release, the workflow can still pin
+the release before it. Its header says which one it is.
 
 Way A's `install.sh` doesn't touch the CLI at all — only the Action. You still install the CLI
 surface (`pantheon gate`) separately: `pipx install review-pantheon` or
@@ -250,6 +251,7 @@ Each agent reviews in turn, and the verdict is printed:
 ```markdown
 ### 🟢 **Clean pass**
 No blocker or review-note findings from any agent — this reads as safe to merge on the gate's own signal.
+Reviewed as a change to 'main'.
 
 | Agent | Verdict | Top finding |
 |---|---|---|
@@ -274,7 +276,10 @@ pull request, the action posts the same text as a comment. The colors are explai
 This release removes CLI options and `gate.conf` keys that the README had promised to keep within `v1`, and there
 was no deprecation period. The promise now covers the action's inputs only.
 
-**A workflow with `@v1`** needs no edit. These things are different:
+**A workflow with `@v1`** needs one edit: add `edited` to the `types` under `pull_request`, as in the
+[example](../examples/review-gate.yml). A pull request is then reviewed again when its base branch changes. A new
+title or description starts a review too, with a comment of its own. The checkout step needs `fetch-depth: 0`,
+as in the example. These things are different:
 
 - The runner has to reach `registry.npmjs.org`, and it needs Linux or macOS on x64 or arm64.
 - A result is yellow, and names the files, when the reviewer wasn't given the whole change. A change that adds
@@ -291,9 +296,13 @@ was no deprecation period. The promise now covers the action's inputs only.
 **A workflow with a full commit SHA** stays on the release you pinned until you move it. For Way A, that is a
 separate step after the release: a release can't hold its own commit SHA, so the `install.sh` inside 0.6.0 still
 pins 0.5.3. Re-run `install.sh` from the `dev` branch once `WAY_A_PIN_RELEASE` near its top says `v0.6.0`, or put
-0.6.0's commit SHA in your workflow's `uses:` line yourself.
+0.6.0's commit SHA in your workflow's `uses:` line yourself and delete the first line of that file, so that
+`install.sh` doesn't set it back. Add `edited` to the `types` there too. Delete the personas in
+`.github/review-agents/` that you never edited before you re-run `install.sh`: it keeps the ones that are there,
+and the old ones describe tools that reviewers no longer have.
 
-**The CLI** reviews the checked-out branch only: `pantheon gate --branch` or `pantheon counsel --branch`.
+**The CLI** reviews the checked-out branch, or the commit you name with `--commit`: `pantheon gate --branch` or
+`pantheon counsel --branch`.
 
 - It posts no comments. `gh` isn't needed.
 - It keeps no record of earlier reviews, so every run reviews the whole change.
@@ -301,7 +310,7 @@ pins 0.5.3. Re-run `install.sh` from the `dev` branch once `WAY_A_PIN_RELEASE` n
 - Every `gate.conf` key is read from the base branch, `model` too.
 - [CLI.md](CLI.md#options-that-are-gone-since-060) lists the options that are gone and what to use instead.
 - The entries that `install.sh --claude`, `--cursor`, `--codex` or `--gemini` made need the new CLI. Upgrade it,
-  then re-run `install.sh` with the same flags.
+  then run `git pull` in your clone of this repo and re-run its `install.sh` with the same flags.
 
 ## Troubleshooting
 
@@ -324,6 +333,8 @@ the CLI and in the log of the Review step for the action. The usual ones:
 3. **The verdict is malformed.** A required key is missing, a value has the wrong type (`"true"` in quotes isn't
    a boolean), or the word isn't one of that agent's own, such as `LGTM` from Artemis.
 4. **It approved without looking.** The agent never opened the change.
+5. **Its verdict wasn't a message of its own.** It has to come after every answer that the agent asked for. Run it
+   again.
 
 On the action, a clone that is too shallow stops the review too. Use `fetch-depth: 0`, as the examples do.
 

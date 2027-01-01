@@ -216,6 +216,8 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        # Named here, so that gh needn't ask git. In a job container git refuses, as another account owns the checkout.
+        GH_REPO: ${{ github.repository }}
         COMMENT_FILE: ${{ steps.review.outputs.comment_file }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         POST_COMMENT: ${{ inputs.post_comment }}

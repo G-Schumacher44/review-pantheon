@@ -385,7 +385,7 @@ class Commits:
         return [found.get(i) or _unseen(changes[i], late) for i in wanted]
 
     def _show(self, context: int, changes: list[Change], sizes: dict[str, int], deadline: float) -> list[Shown]:
-        oids = {oid for c in changes for oid in (c.old_oid, c.new_oid) if c.old_oid != c.new_oid}
+        oids = {oid for c in changes if not _as_it_was(c) for oid in (c.old_oid, c.new_oid)}
         blobs = self._blobs({oid for oid in oids if oid in sizes and sizes[oid] <= MAX_FILE_BYTES})
         special = [self._special(context, change, sizes, blobs) for change in changes]
         plain = [change for change, shown in zip(changes, special) if shown is None]
@@ -394,43 +394,65 @@ class Commits:
 
     def _special(self, context: int, change: Change, sizes: dict[str, int], blobs: dict[str, bytes]) -> Shown | None:
         """A change that isn't left to git to show: no new contents, too big, or a kind git calls binary."""
-        if change.old_oid == change.new_oid:
-            return Shown(change, _heading(change) + "The contents are the same.\n", "patch")
-        if "160000" in (change.old_mode, change.new_mode):
-            return None
+        unchanged = _heading(change) + "The contents are the same.\n"
+        if _as_it_was(change):
+            if change.new_mode == "120000":  # the same words can point somewhere else from a new place
+                unchanged += f"It is a symbolic link to: {display_name(self.blob(change.new_oid))}\n"
+            return Shown(change, unchanged, "patch")
         sides = []
-        for oid, mode in ((change.old_oid, change.old_mode), (change.new_oid, change.new_mode)):
-            if not oid.strip("0"):
+        for oid, mode, name in (
+            (change.old_oid, change.old_mode, change.old_path),
+            (change.new_oid, change.new_mode, change.path),
+        ):
+            if mode == "160000":
+                sides.append(("submodule", 0, b""))
+            elif not oid.strip("0"):
                 sides.append(("none", 0, b""))
             elif sizes[oid] > MAX_FILE_BYTES:
                 sides.append(("big", sizes[oid], b""))
             else:
                 data = blobs[oid]
-                sides.append(("link" if mode == "120000" else kind_of(data, change.path), len(data), data))
-        kinds = {kind for kind, _, _ in sides}
-        if kinds <= {"none", "text", "link"}:
+                sides.append(("link" if mode == "120000" else kind_of(data, name), len(data), data))
+        old, new = sides[0][0], sides[1][0]
+        kinds = {old, new}
+        if change.old_oid == change.new_oid and kinds <= {"text", "wide"}:
+            return Shown(change, unchanged, "patch")
+        if kinds <= {"none", "text", "link", "submodule"} or new == "submodule":
             return None
         before, after = (f"{_KINDS[kind]}{f', {size:,} bytes' if size else ''}" for kind, size, _ in sides)
         text = _heading(change) + f"Before: {before}. After: {after}.\n"
-        old, new = sides[0][0], sides[1][0]
         if new == "none" and old != "wide":
             return Shown(change, text, "named")
         if new == "media" and old in ("none", "media") and change.new_mode == "100644":
             return Shown(change, text, "named")
         if "big" in kinds:
             return Shown(change, text + "Not shown: too big for these tools.\n", "closed")
+        # In these cases the new side is shown whole.
+        fresh = old == "media" or (old == "binary" and new in ("text", "wide", "link"))
         look = "Not shown here. Look at it with read, which gives the text in it.\n"
-        if kinds & {"binary", "media"} and sides[0][1] + sides[1][1] > MAX_BINARY_PATCH:
-            return Shown(change, text + look, "closed")
+        if new in ("binary", "media") and sides[1][1] + (0 if fresh else sides[0][1]) > MAX_BINARY_PATCH:
+            same = "The contents are the same.\n" if change.old_oid == change.new_oid else ""
+            return Shown(change, text + same + look, "closed")
+        if fresh:  # the old text isn't used
+            sides[0] = (old, 0, b"")
         texts = [
             display_name(data) if kind == "link" else text_in(data, kind) if data else "" for kind, _, data in sides
         ]
         patch = self._text_patch(context, *texts)
         if patch is None:
             return _unseen(change, "Not shown: git gave no patch in time. Look at it with read.")
-        if new in ("binary", "media"):  # what isn't text in it could be anything, a program included
+        if change.old_oid == change.new_oid:
+            text += "The contents are the same.\n"
+        if fresh:
+            text += "All the text in it is shown, as if it were new.\n"
+        if patch and new in ("binary", "media"):  # what isn't text in it could be anything, a program included
             text += "Only the text in it is shown. What the other bytes hold can't be seen.\n"
-        text += patch or "The text in it is the same, and other bytes changed.\n"
+        if patch:
+            text += patch
+        elif fresh:
+            text += "There is none.\n"
+        elif change.old_oid != change.new_oid:
+            text += "The text in it is the same, and other bytes changed.\n"
         return Shown(change, text, "closed" if new in ("binary", "media") else "patch")
 
     def _text_patch(self, context: int, old: str, new: str) -> str | None:
@@ -504,7 +526,7 @@ class Commits:
 
 _KINDS = {
     **{"none": "no file", "text": "text", "wide": "UTF-16 or UTF-32 text", "link": "a symbolic link"},
-    **{"media": "media", "binary": "binary", "big": "a very big file"},
+    **{"media": "media", "binary": "binary", "big": "a very big file", "submodule": "a submodule"},
 }
 # Kinds that hold nothing for a reviewer of code to read.
 _MEDIA = (
@@ -512,6 +534,18 @@ _MEDIA = (
     *(".heic", ".jxl", ".m4a", ".aac", ".opus", ".m4v", ".avi", ".mkv"),
     *(".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".webm", ".pdf"),
 )
+
+
+def _as_it_was(change: Change) -> bool:
+    """Whether only the place of a file changed: the same contents, the same kind of name, and no new
+    permission to run."""
+    if change.old_oid != change.new_oid:
+        return False
+    if change.old_mode == change.new_mode and not change.new_mode.startswith("100"):
+        return True  # a link or a submodule, whatever its name
+    endings = [path.lower().endswith(_MEDIA) for path in (change.old_path, change.path)]
+    modes = (change.old_mode, change.new_mode)
+    return endings[0] == endings[1] and (modes[0] == modes[1] or modes == ("100755", "100644"))
 
 
 def _index(change: Change, length: int = 64) -> str:
@@ -708,10 +742,10 @@ class Tools:
         shown, at, to = paged(text, page, "read with the same arguments")
         if not side:
             return Answer(shown)
-        if kind == "media" and entry.mode == "100644":
-            return Answer(shown, named=(path,))
-        if kind in ("binary", "media"):
-            return Answer(shown, closed=(path,))
+        if kind in ("binary", "media"):  # whether its name says it all is for diff to decide
+            at = next(i for i, c in enumerate(self.commits.changes()) if c.path == path)
+            named = self.commits.shown(3, [at])[0].what == "named"
+            return Answer(shown, named=(path,)) if named else Answer(shown, closed=(path,))
         # The record counts characters of the file, so the line numbers and notes are taken off again.
         sizes = [len(line) + 1 for line in lines]
         before = sum(sizes[: start - 1])

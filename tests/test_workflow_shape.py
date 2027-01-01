@@ -124,3 +124,15 @@ def test_consumer_stubs_reference_this_action() -> None:
     would still pass while testing a workflow that no longer runs the gate."""
     for name, body in _both():
         assert "review-pantheon@" in body, f"{name}: does not invoke review-pantheon"
+
+
+def test_the_release_keeps_its_order_and_its_checks() -> None:
+    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    jobs = dict(re.findall(r"^  ([a-z-]+):\n(.*?)(?=^  [a-z-]+:\n|\Z)", text[text.index("\njobs:\n") :], re.M | re.S))
+    assert list(jobs) == ["test", "build-and-publish", "publish-pypi"]
+    assert "needs: test\n" in jobs["build-and-publish"] and "needs: build-and-publish\n" in jobs["publish-pypi"]
+    assert re.search(r"^    environment: pypi$|^      name: pypi$", jobs["publish-pypi"], re.M)
+    for check in ("strict vX.Y.Z", "merge-base --is-ancestor", 'PYPROJECT_VERSION"'):
+        assert check in jobs["test"], check
+    for action in re.findall(r"^ +(?:- )?uses: (\S+)", text, re.M):
+        assert re.search(r"@[0-9a-f]{40}$", action), action

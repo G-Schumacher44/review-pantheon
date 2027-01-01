@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import shlex
+import subprocess
 
 import pytest
+from conftest import ROOT
 
 from pantheon import __version__, cli
 from pantheon.review import ReviewError
@@ -180,6 +183,53 @@ def test_when_there_is_nothing_to_review(repo, run, tmp_path, monkeypatch) -> No
     assert code == 1 and "which repository" in err
 
 
+def test_a_commit_can_be_reviewed_without_checking_it_out(repo, claude, run) -> None:
+    other = repo.change({"calc.py": "x = 'theirs'\n"})
+    repo.git("checkout", "-q", "main")
+    repo.write({"calc.py": "not committed\n"})
+    before = repo.git("status", "--porcelain=v2", "--branch")
+    code, out, err = run("gate", "--branch", "main", "--commit", other)
+    assert code == 0 and f"`{other[:7]}`" in out and "uncommitted" not in err, err
+    assert "x = 'theirs'" in str(claude.answers("artemis")) and "not committed" not in str(claude.answers("artemis"))
+    assert repo.git("status", "--porcelain=v2", "--branch") == before
+    assert f"(no branch, at {other[:8]})" in claude.seen("artemis")["prompt"]
+
+
+@pytest.mark.parametrize("commit", ["", "nowhere", "--all"])
+def test_a_commit_that_is_not_there_stops_the_review(repo, claude, run, commit) -> None:
+    repo.change({"calc.py": "x = 1\n"})
+    code, out, err = run("gate", "--branch", "main", f"--commit={commit}")
+    assert code == 1 and not out and "Nothing was reviewed" in err
+    assert "isn't" in err or "needs a commit" in err
+
+
+FETCH = "git fetch origin && git fetch origin +pull/42/head:refs/pantheon/42 &&"
+
+
+def test_the_way_to_a_pull_request_works_and_checks_nothing_out(repo, claude, run, tmp_path) -> None:
+    theirs = repo.change({"calc.py": "x = 'theirs'\n"})
+    repo.git("update-ref", "refs/pull/42/head", "HEAD")
+    repo.git("checkout", "-q", "main")
+    subprocess.run(["git", "clone", "-q", str(repo.path), str(tmp_path / "clone")], check=True)
+    text = (ROOT / "skills/gate/SKILL.md").read_text(encoding="utf-8")
+    line = next(line for line in text.splitlines() if line.startswith(FETCH))
+    fetch, _, gate = line.rpartition(" && ")
+    subprocess.run(["bash", "-c", fetch], cwd=tmp_path / "clone", check=True, capture_output=True)
+    subprocess.run(["git", "fetch", "-q"], cwd=tmp_path / "clone", check=True)
+    os.chdir(tmp_path / "clone")
+    code, out, err = run(*shlex.split(gate)[1:])
+    assert code == 0 and f"`{theirs[:7]}`" in out, err
+    assert "theirs" not in (tmp_path / "clone/calc.py").read_text()
+
+
+def test_every_entry_uses_commit_for_a_pull_request() -> None:
+    files = ["install.sh", "pantheon/cli.py", *(str(p.relative_to(ROOT)) for p in ROOT.glob("skills/*/SKILL.md"))]
+    for name in files:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "gh pr checkout" not in text and "FETCH_HEAD" not in text, name
+    assert (ROOT / "install.sh").read_text(encoding="utf-8").count(FETCH) == 2
+
+
 def test_uncommitted_work_is_pointed_out(repo, run) -> None:
     repo.change({"calc.py": "x = 1\n"})
     repo.write({"calc.py": "x = 2\n", "new.py": "y\n"})
@@ -193,7 +243,7 @@ def test_uncommitted_work_is_pointed_out(repo, run) -> None:
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        (["--pr", "42"], "gh pr checkout"),
+        (["--pr", "42"], "--commit refs/pantheon/42"),
         (["--provider", "codex", "--branch"], "Claude Code only"),
         (["--provider", "gemini", "--branch"], "Claude Code only"),
         (["--execution", "trusted", "--branch"], "Every review is read-only"),

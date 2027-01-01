@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from pantheon import reviewtools
+from pantheon import review, reviewtools
 from pantheon.git import GitError
 from pantheon.reviewtools import Commits, Server, ToolError, Tools
 
@@ -218,6 +218,48 @@ def test_the_middle_of_a_long_line_has_to_be_shown_too(repo) -> None:
     assert all(one[1] == two[0] for one, two in zip(parts, parts[1:]))
 
 
+def test_a_page_of_a_long_line_has_its_place(repo) -> None:
+    repo.change({"min.js": "a" * 60_000 + "middle" + "b" * 60_000})
+    _, _, start, end, size = tools_for(repo).read({"path": "min.js", "page": 4}).seen[0]
+    assert 110_000 < start < end == size
+
+
+def test_text_with_the_name_of_a_picture_is_shown(repo) -> None:
+    repo.change({"logo.png": "#!/bin/sh\necho hello\n"})
+    answer = tools_for(repo).diff({})
+    assert "+echo hello" in answer.text and not answer.named and took_in(answer) == {"logo.png"}
+
+
+def test_patches_stay_with_their_own_files(repo, monkeypatch) -> None:
+    repo.change({"a.py": "one\n", "b.py": "two\n"})
+    real = Commits._git
+
+    def swapped(self, *args, **kwargs):
+        said = real(self, *args, **kwargs)
+        if "--text" in args and args[-2:] == ("a.py", "b.py"):
+            second = said.index(b"diff --git a/b.py")
+            return said[second:] + said[:second]
+        return said
+
+    monkeypatch.setattr(Commits, "_git", swapped)
+    shown = {s.change.path: s.text for s in tools_for(repo).commits.shown(3, [0, 1])}
+    assert "+one" in shown["a.py"] and "+two" in shown["b.py"]
+
+
+def test_the_commits_are_read_as_they_are(repo) -> None:
+    first = repo.change({"calc.py": "first = 1\n"})
+    repo.change({"other.py": "second = 1\n"})
+    nice = repo.git("hash-object", "-w", "--stdin", input=b"nice = 1\n")
+    repo.git("replace", repo.git("rev-parse", "HEAD:calc.py"), nice)
+    (repo.path / ".git/info").mkdir(exist_ok=True)
+    change = repo.as_change()
+    (repo.path / ".git/info/grafts").write_text(f"{first}\n{change.base} {first}\n")
+    fork = review.fork_point(change.repo, change.base, change.head)
+    tools = Tools(Commits(change.repo, {"head": change.head, "fork": fork, "base": change.base}))
+    text = tools.diff({}).text
+    assert "+first = 1" in text and "+second = 1" in text and "nice" not in text
+
+
 def test_a_folder_that_was_a_submodule_does_not_flood_the_change(repo) -> None:
     repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor/lib")
     repo.git("commit", "-qm", "sub")
@@ -256,9 +298,160 @@ def test_a_binary_says_when_it_can_be_run_or_is_a_link(repo) -> None:
     (repo.path / "logo.png").symlink_to("../../../etc/passwd")
     repo.git("add", "-A")
     repo.git("commit", "-qm", "odd")
-    text = tools_for(repo).diff({}).text
-    assert "old mode 100644\nnew mode 100755\nThe contents are the same." in text
-    assert "After: a symbolic link, 19 bytes." in text and "+../../../etc/passwd" in text
+    answer = tools_for(repo).diff({})
+    assert "old mode 100644\nnew mode 100755\n" in answer.text and answer.closed == ("tool.png",)
+    assert "The contents are the same." in answer.text
+    assert "After: a symbolic link, 19 bytes." in answer.text and "+../../../etc/passwd" in answer.text
+
+
+ODD = b"#!/bin/sh\necho one\necho two\n\xff\n"
+
+
+@pytest.mark.parametrize("edit", [b"", b"echo three\n"])
+def test_a_file_that_changes_kind_by_its_name(repo, edit: bytes) -> None:
+    repo.base({"logo.png": ODD})
+    repo.change({"logo.png": None, "run.sh": ODD + edit})
+    answer = tools_for(repo).diff({})
+    assert "renamed  run.sh from logo.png" in answer.text
+    assert "+echo one\n+echo two\n" in answer.text and took_in(answer) == {"run.sh"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (("tool.bin", b"\0\1\2" * 99 + b"\necho one\n"), ("run.sh", b"echo one\n")),
+        (("run.sh", b"\x89PNG\r\n\0" + b"\0\1\2" * 99 + b"\necho one\n"), ("run.sh", b"echo one\n")),
+        (("logo.png", ODD * 9), ("run.ps1", "echo one\n".encode("utf-16"))),
+        (("logo.png", ODD * 9_000), ("run.sh", ODD * 9_001)),
+    ],
+    ids=["a program", "in place", "UTF-16", "a long one"],
+)
+def test_a_file_that_changes_kind_by_its_contents(repo, old, new) -> None:
+    repo.base({old[0]: old[1]})
+    repo.change({old[0]: None} | {new[0]: new[1]})
+    text = every_page(tools_for(repo).diff, {})
+    assert text.count("+echo one\n") == max(1, new[1].count(b"echo one")), text[:500]
+
+
+@pytest.mark.parametrize("edit", [None, b"", b"echo three\n"], ids=["can be run now", "renamed", "and edited"])
+def test_a_file_that_changes_kind_by_its_mode(repo, edit) -> None:
+    data = b"#!/bin/sh\necho one\n" + b"\0\1\2" * 99 + b"\n"
+    repo.base({"logo.png": data})
+    repo.git("checkout", "-q", "-b", "feat")
+    (repo.path / "logo.png").chmod(0o755)
+    repo.change({} if edit is None else {"logo.png": None, "run.sh": data + edit})
+    answer = tools_for(repo).diff({})
+    assert "+echo one\n" in answer.text and answer.closed and not answer.named and not answer.seen
+
+
+def test_what_diff_says_about_a_kind_of_file_is_true(repo) -> None:
+    picture = b"\x89PNG\r\n\0" + b"\0\1\2" * 20_000 + b"\necho one\n"
+    long = b"\0\1\2" * 20_000
+    repo.base(
+        {
+            "long.rc": "one line\n".encode("utf-16") * 6000,
+            "logo.png": picture,
+            "tool": b"\x7fELF\0\1" * 99,
+            "both": long,
+        }
+    )
+    repo.git("checkout", "-q", "-b", "feat")
+    for name in ("logo.png", "tool"):
+        (repo.path / name).chmod(0o755)
+    repo.change({"long.rc": None, "huge": long * 2, "both": long + b"x"})
+    tools = tools_for(repo)
+    huge = tools.diff({"path": "huge"})
+    assert "Not shown here." in huge.text and huge.closed == ("huge",)
+    both = tools.diff({"path": "both"})  # the old and the new one count
+    assert "Not shown here." in both.text and both.closed == ("both",)
+    gone, logo, tool = (tools.diff({"path": name}) for name in ("long.rc", "logo.png", "tool"))
+    assert "-one line" in gone.text and took_in(gone) == {"long.rc"} and not gone.closed
+    assert logo.closed == ("logo.png",) and "+echo one\n" in every_page(tools.diff, {"path": "logo.png"})
+    assert "as if it were new.\nOnly the text in it is shown." in logo.text
+    assert "The contents are the same.\n" in tool.text and "Only the text" not in tool.text and tool.closed
+
+
+def test_diff_and_read_agree_on_a_file_that_changes_kind(repo) -> None:
+    repo.base({"run.sh": ODD})
+    repo.change({"run.sh": None, "logo.png": ODD})
+    tools = tools_for(repo)
+    for answer in (tools.diff({}), tools.read({"path": "logo.png"})):
+        assert answer.closed == ("logo.png",) and not answer.named and not answer.seen
+
+
+def test_an_entry_that_changes_its_type(repo) -> None:
+    def stored(data: str) -> str:
+        return repo.git("hash-object", "-w", "--stdin", input=data.encode())
+
+    code, place = stored("import this\n"), stored("docs/a b.txt")
+    old = {"module": ("160000", code), "pointer": ("120000", code), "plain": ("100644", place)}
+    new = {"module": ("100644", code), "pointer": ("100644", code), "plain": ("120000", place)}
+    repo.git("checkout", "-q", "-b", "feat")
+    for side in (old, new):
+        for name, (mode, oid) in side.items():
+            repo.git("update-index", "--add", "--cacheinfo", f"{mode},{oid},{name}")
+        repo.git("commit", "-qm", "entries")
+        if side is old:
+            repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    answer = tools_for(repo).diff({})
+    assert answer.text.count("+import this") == 2 and "+docs/a b.txt" in answer.text
+    assert took_in(answer) == {"module", "pointer", "plain"}
+
+
+def test_a_link_or_a_submodule_can_get_any_name(repo) -> None:
+    repo.git("checkout", "-q", "main")
+    (repo.path / "logo").symlink_to("somewhere/else/entirely.txt")
+    repo.git("add", "-A")
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},icons.ico")
+    repo.git("commit", "-qm", "odd")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo.git("checkout", "-q", "-b", "feat")
+    repo.git("rm", "-q", "--cached", "icons.ico", "logo")
+    (repo.path / "logo").rename(repo.path / "logo.png")
+    repo.git("add", "-A")
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},icons")
+    repo.git("commit", "-qm", "move")
+    answer = tools_for(repo).diff({})
+    assert answer.text.count("The contents are the same.") == 2 and took_in(answer) == {"logo.png", "icons"}
+
+
+def test_a_mode_that_only_takes_a_permission_away(repo) -> None:
+    repo.git("checkout", "-q", "main")
+    (repo.path / "tool").write_bytes(bytes(range(256)) * 4)
+    (repo.path / "tool").chmod(0o755)
+    repo.base({})
+    repo.git("checkout", "-q", "-b", "feat")
+    (repo.path / "tool").chmod(0o644)
+    repo.git("commit", "-qam", "mode")
+    answer = tools_for(repo).diff({})
+    assert "The contents are the same." in answer.text and not answer.closed and took_in(answer) == {"tool"}
+
+
+def test_a_file_that_only_moved_says_so(repo) -> None:
+    data = bytes(range(256)) * 4
+    repo.base({"a/logo.png": data, "a/tool": data + b"x", "a/x.py": "x = 1\n" * 9, "run.sh": "echo\n" * 9})
+    repo.git("checkout", "-q", "-b", "feat")
+    repo.git("mv", "a", "b")
+    (repo.path / "link").symlink_to("x.py")
+    (repo.path / "run.sh").chmod(0o755)
+    repo.git("add", "-A")
+    repo.git("commit", "-qm", "move")
+    answer = tools_for(repo).diff({})
+    assert answer.text.count("The contents are the same.") == 4 and not answer.closed
+    assert took_in(answer) == {"b/logo.png", "b/tool", "b/x.py", "run.sh", "link"}
+
+
+def test_a_link_that_moved_says_where_it_points(repo) -> None:
+    repo.git("checkout", "-q", "main")
+    (repo.path / "link").symlink_to("../shared/settings.json")
+    repo.git("add", "-A")
+    repo.git("commit", "-qm", "link")
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD")
+    repo.git("checkout", "-q", "-b", "feat")
+    (repo.path / "deep").mkdir()
+    repo.git("mv", "link", "deep/link")
+    repo.git("commit", "-qm", "move")
+    assert "It is a symbolic link to: ../shared/settings.json" in tools_for(repo).diff({}).text
 
 
 def test_the_old_copy_of_a_file_is_no_look_at_the_change(repo) -> None:

@@ -407,7 +407,7 @@ ARTEMIS_COLOR=green ARTEMIS_VERDICT=SHIP ARTEMIS_TOP="fallback-top-text"
 ARTEMIS_FINDINGS='{"summary":"\n","findings":[]}'
 export ARTEMIS_COLOR ARTEMIS_VERDICT ARTEMIS_TOP ARTEMIS_FINDINGS
 out="$(render "$HEAD_SHA" artemis)"
-assert_contains "trailing-newline-only-summary-falls-through-to-top" "falls through to the top-finding text" "$out" $'\nfallback-top-text\n'
+assert_contains "trailing-newline-only-summary-falls-through-to-top" "falls through to the top-finding text" "$out" $'\nSummary: fallback-top-text\n'
 
 # Divergence 7 (pantheon.jqjson's parse-side boundary, _parse_float): jq's number handling is
 # arbitrary-precision decimal, not IEEE double -- a literal that UNDERFLOWS a double to 0.0

@@ -46,18 +46,16 @@ tracked issue.
 
 When a finding reveals a bug *class* — the same defect shape reachable more than one way, not a
 one-off — fix the underlying shape once rather than patching only the reported instance and
-leaving siblings live. This repo's own security posture is a worked example: a base-pinning gap
-was found, fixed as a class across every call site it applied to, and the sweep documented as
-such (`DESIGN.md`'s "The general rule" in "Security posture") — not patched once and left for the next
-reviewer to rediscover the second and third instance.
+leaving siblings live. Put the shared part in one place, so the next caller can't get it wrong. In this
+repo, every file that a review takes its rules from is read by one function, in `pantheon/basepin.py`.
 
 ## Provenance rules for gate-read files
 
 Any file a reviewer reads that shapes what the review *does* — not just what it judges — must
 come from a source the party under review can't rewrite: a base commit predating their change, or
 the reviewer's own trusted checkout. A file the change itself can edit and have read back by its
-own reviewer is an injection surface, not a review. Full worked matrix for this repo's own gate:
-`DESIGN.md`'s "Security posture" → "Read → provenance matrix."
+own reviewer is an injection surface, not a review. For this repo's own gate, see `DESIGN.md`'s
+"Security posture".
 
 ## Transfer checklist for a new repo
 
