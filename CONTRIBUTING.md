@@ -79,6 +79,7 @@ builds. Write the text to a file first, or run the two steps as separate command
 When a command has loops, brackets, variables or a script in it, the whole command has to be free
 of private details. Run the step that posts as a command of its own. The name and email on a commit
 count too.
+A reply to a review thread is a command of its own too, with its text in quotes or in a file. The hook shows the form.
 For text that a script builds, it only warns.
 
 To let through text that is fine here, add that exact text on its own line in `.public-text-allow`

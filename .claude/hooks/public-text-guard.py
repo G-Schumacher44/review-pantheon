@@ -370,6 +370,7 @@ class Reader:
     def __init__(self, text, state, nested=False):
         self.s, self.i, self.state, self.nested = text, 0, state, nested
         self.depth, self.queue, self.pending, self.last = 0, [], [], None
+        self.cases = []         # open case statements: [depth, True while a pattern comes next]
 
     def peek(self, n=1):
         return self.s[self.i:self.i + n]
@@ -386,6 +387,11 @@ class Reader:
             elif c == "#":
                 while self.i < len(self.s) and self.peek() != "\n":
                     self.i += 1
+            elif c in "(|)" and self.cases and self.cases[-1] == [self.depth, True]:    # `(a|b)`: a pattern
+                self.i += 1
+                if c == ")":
+                    self.cases[-1][1] = False
+                    cmd, piped = Command(self.depth), None
             elif c == ")" and self.nested and self.depth == 0:
                 break
             elif c == ")" and self.depth == 0:                      # `a)` in a case statement: a pattern, no command
@@ -403,6 +409,9 @@ class Reader:
                     self.depth += 1
                 elif c == ")":
                     self.depth -= 1
+                    self.cases = [k for k in self.cases if k[0] <= self.depth]
+                elif two in (";;", ";&") and self.cases:
+                    self.cases[-1][1] = True
                 cmd = Command(self.depth)
                 if c == "\n":
                     self.take_heredocs()
@@ -414,6 +423,12 @@ class Reader:
                 if w.text.isdigit() and not w.quoted and self.peek() in ("<", ">"):
                     continue                                        # the 2 in 2>file
                 cmd.words.append(w)
+                said = [] if w.quoted else [x.text for x in cmd.words]
+                if said[-1:] == ["in"] and said[-3:-2] == ["case"] and set(said[:-3]) <= KEYWORDS:
+                    self.cases.append([self.depth, True])
+                    cmd = Command(self.depth)
+                elif said == ["esac"] and self.cases:
+                    self.cases.pop()
         self.finish(cmd, piped, done)
         self.take_heredocs()
         self.flush(done)
@@ -931,7 +946,7 @@ def git_command(cmd, args, state):
         state.run["changed"] = True
         state.run["unseen"] |= sub == "reset" and bool(cwd) and brings_local(args, cwd)
     elif sub in ("cherry-pick", "revert", "am") or sub == "merge" and not from_remote(args, cwd) \
-            or sub in ("rebase", "pull") and cwd and brings_local(args, cwd, "origin" if sub == "pull" else "HEAD") \
+            or sub in ("rebase", "pull") and cwd and brings_local(args, cwd, tracked(cwd, state) or ("origin" if sub == "pull" else "HEAD")) \
             or sub == "branch" and {"-f", "--force"} & {a.text for a in args}:
         state.run["unseen"] = True
     if sub in ("branch", "tag") and cwd:
@@ -966,12 +981,20 @@ def from_remote(args, cwd):
         r.text.startswith(known) or r.text == "FETCH_HEAD" and len(opened) == len(remotes(cwd)) for r in refs)
 
 
+def tracked(cwd, state):
+    """The remote that a plain `git pull` or `git rebase` takes commits from: a name, an address or `.`."""
+    branch = state.branch or (git(cwd, "symbolic-ref", "--short", "HEAD") or "").strip()
+    return (git(cwd, "config", f"branch.{branch}.remote") or "").strip() if branch else ""
+
+
 def brings_local(args, cwd, usual="HEAD"):
     """`git rebase work`: commits of a branch that may never have been public. Not `origin/main`, HEAD or a file."""
     refs = [r.text for r in options(args, {"-X", "-s", "--onto", "-x", "--exec"})[1]]
     ref, every, opened = (refs or [usual])[0], remotes(cwd), open_remotes(cwd)
     if ref in every or ref == ".":
         return ref not in opened
+    if "://" in ref or ref.startswith("git@"):                      # an address in place of a name
+        return not slug_of(ref) or visibility(slug_of(ref)) != "public"
     return not ref.startswith(("HEAD", "@", *(f"{r}/" for r in opened))) and resolves(cwd, ref)
 
 
@@ -1402,11 +1425,25 @@ def is_thread(text):
     return bool(text.strip())
 
 
+def readings(text):
+    """A text with its escapes, such as \\n, worked out: every reading of it. None when there are too many."""
+    def once(m):
+        code = m.group(1) or m.group(2)
+        return chr(min(int(code, 16), 0x10FFFF)) if code else {c: " " for c in "nrtbf"}.get(m.group(3), m.group(3))
+    out = []
+    while "\\" in text.rstrip("\\"):
+        if len(out) == 6:
+            return None
+        text = re.sub(r"\\(?:u\{([0-9a-fA-F]{1,8})\}|u([0-9a-fA-F]{4})|(.))", once, text, flags=re.S)
+        out.append(text)
+    return out
+
+
 def drop_targets(post):
     """Leave out review thread ids that only say which thread a request is about: a reply can't be sent without one.
     In a body, a title or any other text they stay, and count as a finding. Returns the ids it left out."""
     queries = [text for where, text in post.texts if where == "'query'"]
-    if len(queries) > 1:
+    if len(queries) > 1 or any(readings(text) is None for _, text in post.texts):
         return ""
     kinds = {}      # GraphQL's type of each variable: GitHub takes an ID only where an id belongs, never as text
     for name, kind in re.findall(r"\$(\w+)\s*:\s*([\w\[\]!]+)", GRAPHQL.sub(" ", "".join(queries))):
@@ -1428,7 +1465,7 @@ def drop_targets(post):
     for where, text in post.texts:
         key = re.split(r"[\[\].]+", where.strip("'[]"))[-1]
         if where == "'query'":
-            text = GRAPHQL.sub(inline, text)
+            text = GRAPHQL.sub(inline, text) if re.match(r"\s*mutation\b", text) else text
         elif is_thread(text) and not TEXT_KEYS.search(key) and names_thread(key):
             targets.append(text)
             continue
@@ -1437,18 +1474,21 @@ def drop_targets(post):
     return " ".join(targets)
 
 
-def graphql_post(post):
-    """Leave out the thread ids, and settle where a GraphQL request goes. One request can write to several
-    repositories, so it only counts as private when this folder's repository and every one it names are."""
+def graphql_post(post, exact=False):
+    """Settle where a GraphQL request goes. One request can write to several repositories, so it only counts as private
+    when this folder's repository and every one it names are. exact: its texts are all known, so thread ids can be left out."""
     said = " ".join(text for _, text in post.texts)
     names = [text for where, text in post.texts if where.strip("'[]").endswith("repositoryNameWithOwner")]
     names += re.findall(r'\brepositoryNameWithOwner\s*:\s*"([\w.-]+/[\w.-]+)"', said)
-    ids = list(dict.fromkeys(NODE_ID.findall(drop_targets(post) + " " + said)))
+    ids = list(dict.fromkeys(NODE_ID.findall((drop_targets(post) if exact else "") + " " + said)))
+    post.texts += [(where, reading) for where, text in post.texts for reading in readings(text) or ()]
     with ThreadPoolExecutor(5) as pool:
         found = [slug for slug in pool.map(node_slug, ids[:MAX_IDS]) if slug]
     slugs = [*found, *(n for n in names if re.fullmatch(r"[\w.-]+/[\w.-]+", n)), post.slug]
     if len(ids) > MAX_IDS:
         slugs.append("?")
+    if re.search(r"\bG(?:C|IC)?_[\w-]{8,}", said):                  # a gist: anyone with its link can read it
+        slugs.append("gist")
     order = ["public", "unknown", "private"]
     post.slug = min(slugs, key=lambda slug: order.index("unknown" if slug in (None, "?") else visibility(slug)))
 
@@ -1550,16 +1590,112 @@ def tool_posts(tool, given, cwd):
     for key, value in json_strings(given):
         if key not in ("owner", "repo", "repository", "repo_full_name", "sha", "cwd", "repo_path", "directory"):
             post.add(f"'{key}'", value)
+    exact = not any(re.search("file|path", key, re.I) for key, _ in json_strings(given))       # else a text isn't in the call
     if isinstance(repo, str):
-        drop_targets(post)
+        if exact:
+            drop_targets(post)
+        post.texts += [(where, reading) for where, text in post.texts for reading in readings(text) or ()]
     else:                                                           # only the id says where this goes
-        graphql_post(post)
+        graphql_post(post, exact)
     if "repositor" in action.lower() and re.search("github", tool, re.I):
         if not isinstance(repo, str) and "create" in action.lower():
             post.slug = NEW_REPO
         post.settings = given
         return [post] if repo_settings(post, "" if post.slug == NEW_REPO else f"repos/{slug}") else []
     return [post]
+
+
+# exact commands ----------------------------------------------------------------------------------
+
+# What reads the same in every shell: words of plain characters and quotes with nothing in them to work out, and, for a loop,
+# a variable of one letter. Anything else, and the command isn't exact.
+PART = r"""(?P<one>'[^']*')|"(?P<name>\w+=|)\$(?P<v>[a-z])"|(?P<two>"[^"$`\\!]*")|\$(?P<w>[a-z])\b|(?P<bare>[\w./@:=-])"""
+WORD = "(?!=)(?:" + re.sub(r"\?P<\w+>", "", PART) + ")+"
+EXACT = re.compile(r"(?P<gap>[ \t]+(?:\\\n[ \t]*)*|\\\n[ \t]+)|(?P<end>&&|[;\n|])[ \t\n]*|(?P<word>(?:[12]?>[ ]?/dev/null|2>&1|" + WORD
+                   + r"))(?=[ \t\n;&|]|\\\n[ \t]|$)")
+VARIABLE = "\0"      # stands before the letter of a variable, where quotes are taken off
+HOW = ("a reply to a review thread has to be the whole command, in this form: gh api graphql -f query='mutation…' -f t=PRRT_… -F b=@reply.md. "
+       "Write the reply to that file in a command before it, in this folder or by its full path and with a plain name, or give it in quotes: -f b='…'")
+
+
+def exact_steps(command):
+    """[(what came before it, [words])] for each step, or None when the command holds anything else."""
+    steps, at, text = [("", [])], 0, command.strip(" \t\n")
+    while at < len(text):
+        m = EXACT.match(text, at)
+        if not m:
+            return None
+        at = m.end()
+        if m.group("end"):
+            steps.append((m.group("end").strip(), []))
+        elif m.group("word"):
+            word = m.group("word")
+            if re.match(r"[12]?>", word):
+                continue
+            steps[-1][1].append("".join(
+                VARIABLE + q["w"] if q["w"] else q["name"] + VARIABLE + q["v"] if q["v"] else q["bare"] or (q["one"] or q["two"])[1:-1]
+                for q in re.finditer(PART, word)))
+    return [step for step in steps if step[1]]
+
+
+def exact_posts(command, cwd):
+    """The posts of a command that only replies to review threads or resolves them, or None when it isn't one of these:
+         gh api graphql, with -f name=text, -F name=@file, --jq or --silent
+         for t in PRRT_… PRRT_…; do …; done around it, with -f name=$t
+    several in a row, with echo or sleep beside them, or `| head`, `| tail` or `| jq` after them."""
+    steps, posts, loop, ids = exact_steps(command), [], "", ""
+    if steps and steps[0][1][0] == "for":
+        words = steps[0][1]
+        if len(steps) < 3 or len(words) < 4 or not re.fullmatch("[a-z]", words[1]) or words[2] != "in" or not is_thread(" ".join(words[3:])):
+            return None
+        if steps[1][1][0] != "do" or steps[-1][1] != ["done"]:
+            return None
+        loop, ids, steps = VARIABLE + words[1], " ".join(words[3:]), [("", steps[1][1][1:] or ["echo"]), *steps[2:-1]]
+    for before, words in steps or [("", [""])]:
+        if before == "|":
+            if not re.fullmatch(r"(?:head|tail)(?: -n)?(?: -?\d+)?|jq(?: -[rc]+)* [^-].*", " ".join(words), re.S):
+                return None
+        elif words[0] == "echo" or words[0] == "sleep" and len(words) == 2:
+            continue
+        elif words[:3] == ["gh", "api", "graphql"]:
+            post = Post("gh api POST", api_slug("graphql", None, State(cwd)) or "?", cwd)
+            rest = words[3:]
+            while rest:
+                flag, value = rest.pop(0), ""
+                if flag == "--silent":
+                    continue
+                if flag not in ("-f", "--raw-field", "-F", "--field", "-q", "--jq") or not rest:
+                    return None
+                name, _, value = rest.pop(0).partition("=")
+                if flag in ("-q", "--jq"):
+                    continue
+                if loop and value == loop:
+                    value = ids
+                elif flag in ("-F", "--field"):
+                    value = exact_file(value[1:], cwd) if value[:1] == "@" else value if is_thread(value) else None
+                if value is None or VARIABLE in value or not re.fullmatch(r"[A-Za-z_]\w*", name):
+                    return None
+                post.add(f"'{name}'", value)
+            if any("mutation" in text for _, text in post.texts):   # else it only reads
+                graphql_post(post, exact=True)
+                posts.append(post)
+        else:
+            return None
+    return posts
+
+
+def exact_file(path, cwd):
+    """The text of a file that gh will find where this check does, or None."""
+    full = os.path.join(cwd, path)
+    folder = os.path.realpath(os.path.dirname(full)).lower() + "/"
+    if not re.fullmatch(r"[\w/][\w./-]*", path) or ".." in path or folder.startswith(("/dev/", "/proc/")) or os.path.islink(full):
+        return None
+    try:
+        with open(full, encoding="utf-8") as f:
+            text = f.read(MAX_FILE + 1)
+    except (OSError, ValueError):
+        return None
+    return None if "\0" in text or len(text) > MAX_FILE else text
 
 
 # ── deciding ────────────────────────────────────────────────────────────────────────────────────
@@ -1679,10 +1815,14 @@ def main():
         if connector:
             posts = tool_posts(tool, given, cwd)
         else:
-            state = State(cwd)
-            Reader(command, state).read()
-            posts = state.found
+            posts = exact_posts(command, cwd) if "PRRT_" in command else None
+            if posts is None:
+                state = State(cwd)
+                Reader(command, state).read()
+                posts = state.found
         stop, warn = judge(posts)
+        if "graphql" in command and any("PRRT_" in line for line in stop + warn):
+            (stop or warn).append(HOW)
     except Exception as e:  # noqa: BLE001 - never wave text through to a public repository on a crash
         if not (PUBLISHES.search(command) or "github" in tool.lower()):
             return
