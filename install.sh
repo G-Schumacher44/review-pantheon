@@ -126,8 +126,8 @@ RULES_SRC="$SCRIPT_DIR/REVIEW_RULES.example.md"
 # `git rev-parse <WAY_A_PIN_RELEASE>^{}`. A full 40-char commit SHA, not a tag, since a tag's owner can
 # move it. To re-pin: resolve the new release tag's commit the same way, update BOTH constants
 # (RELEASING.md's post-release checklist carries this step), and run tests/test-install.sh.
-WAY_A_PIN_SHA="ad91292df3d9604056013d33925bfc434bcd6710"
-WAY_A_PIN_RELEASE="v0.5.3"
+WAY_A_PIN_SHA="d581ed39e1214cb4956b9afa52aad5bc576fd3e3"
+WAY_A_PIN_RELEASE="v0.6.0"
 
 SKIPPED=()
 
