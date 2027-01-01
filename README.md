@@ -22,8 +22,8 @@ anything is built. Built for teams where a written spec is the contract, not a s
 once and forgotten: `DESIGN.md` in this repo is itself that contract.
 
 **Who it's for:** teams or solo builders shipping AI-assisted changes fast enough that human
-review has become the bottleneck, who want a second opinion that can't be talked out of a red
-verdict by a confident-sounding PR description.
+review has become the bottleneck, who want a second opinion that
+checks a PR description instead of taking its word.
 
 **Why this instead of CodeRabbit/Copilot code review:** two independent agents (Artemis, Apollo)
 split "does the diff look right" from "did the PR actually do what it claims," instead of one
@@ -48,7 +48,7 @@ entire footprint. Three steps, no app:
 name: review-pantheon
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
   pull-requests: write
@@ -153,7 +153,8 @@ Before you hand it a token, here's what you're wiring in:
   `contents: read` and `pull-requests: write`, nothing more. Keep it as shown
   ([SECURITY.md → What the action's job can do](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#what-the-actions-job-can-do)).
 - **What it installs:** one pinned version of Claude Code, from the npm registry, checked against a hash in
-  this repo. `@v1` in the Quick start moves with each release. To freeze everything, use a full commit SHA.
+  this repo. `@v1` in the Quick start moves with each release. To freeze everything, use a full commit SHA
+  there and for `actions/checkout`.
 - **What it can't promise:** that a reviewer is never talked into a wrong answer. A person still decides.
   [SECURITY.md](https://github.com/G-Schumacher44/review-pantheon/blob/dev/SECURITY.md#what-isnt-covered) lists
   the limits.

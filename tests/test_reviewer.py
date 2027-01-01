@@ -198,6 +198,57 @@ def test_an_answer_from_another_tool_stops_the_run_and_a_refusal_does_not() -> N
         watch.see({"type": "user", "message": {"content": [result]}})
 
 
+def _use(name: str, number: int, message: str | None = None) -> dict:
+    content = [{"type": "tool_use", "id": str(number), "name": name}]
+    return {"type": "assistant", "message": {"id": message or f"m{number}", "content": content}}
+
+
+def _got(number: int) -> dict:
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": str(number)}]}}
+
+
+DIFF, ANSWER = "mcp__pantheon__diff", "StructuredOutput"
+
+
+@pytest.mark.parametrize(
+    ("messages", "early"),
+    [
+        ([_use(DIFF, 1), _got(1), _use(ANSWER, 2), _got(2)], False),
+        ([_use(DIFF, 1), _use(ANSWER, 2), _got(1), _got(2)], True),
+        ([_use(ANSWER, 1), _use(DIFF, 2), _got(1), _got(2)], True),
+        ([_use(DIFF, 1), _use(DIFF, 2), _got(1), _use(ANSWER, 3), _got(2)], True),
+        ([_use(DIFF, 1), _use(ANSWER, 2), _got(1), _got(2), _use(ANSWER, 3), _got(3)], False),
+        ([_use(DIFF, 1), _got(1)], False),
+        ([_use(DIFF, 1, "m"), _got(1), _use(ANSWER, 2, "m"), _got(2)], True),
+        ([_use(DIFF, 1, "m"), _got(1), _use(ANSWER, 2, "m"), _got(2), _use(ANSWER, 3), _got(3)], False),
+    ],
+    ids=[
+        "in order",
+        "same turn",
+        "before",
+        "one still open",
+        "second verdict",
+        "no verdict call",
+        "same message",
+        "then again",
+    ],
+)
+def test_the_order_of_a_runs_messages(messages, early) -> None:
+    watch = Watch()
+    for message in (_init(GOOD), *messages):
+        watch.see(message)
+    assert watch.early is early
+
+
+def test_messages_without_ids_cannot_be_told_apart() -> None:
+    watch = Watch()
+    messages = (_init(GOOD), _use(DIFF, 1), _got(1), _use(ANSWER, 2))
+    for message in messages:
+        message.get("message", {}).pop("id", None)
+        watch.see(message)
+    assert watch.early
+
+
 # --- A whole run, with a stand-in for Claude Code -----------------------------------------------------------
 
 
@@ -285,7 +336,7 @@ def test_a_claude_planted_in_an_outer_repo_is_not_run(repo, tmp_path, monkeypatc
     planted.chmod(0o755)
     monkeypatch.setenv("PATH", f"{planted.parent}:/usr/bin")
     monkeypatch.chdir(repo.path / "lib")
-    assert reviewer.find_claude(str(repo.path / "lib")) is None
+    assert not (reviewer.find_claude(str(repo.path / "lib")) or "").startswith(str(tmp_path))
     link = tmp_path / "elsewhere"
     link.symlink_to(planted.parent)
     monkeypatch.setenv("PATH", str(link))
@@ -318,4 +369,12 @@ def test_being_told_to_stop_stops_the_reviewer_too(repo, claude, tmp_path, name)
 def test_a_run_that_ended_in_an_error_gives_no_verdict(repo, claude, tmp_path) -> None:
     claude.plan(result={"is_error": True})
     with pytest.raises(ReviewerError, match="gave no verdict"):
+        _run(repo, claude, tmp_path)
+
+
+def test_the_verdict_is_a_message_of_its_own(repo, claude, tmp_path) -> None:
+    repo.change({"calc.py": "x = 1\n"})
+    early = [json.dumps(m) for m in (_init(GOOD), _use(DIFF, 90), _use(ANSWER, 91), _got(90), _got(91))]
+    claude.plan(first=early, calls=[])
+    with pytest.raises(ReviewerError, match="wasn't a message of its own"):
         _run(repo, claude, tmp_path)

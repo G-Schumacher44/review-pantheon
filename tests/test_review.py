@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from conftest import ROOT
 
 from pantheon import git, review, reviewtools, specs
 from pantheon.review import ReviewError, Settings, build_prompt
@@ -100,7 +101,7 @@ def test_a_branch_has_no_title_or_description(repo) -> None:
     repo.change({"calc.py": "x = 1\n"}, message="feat: the one commit message")
     prompt = build_prompt(repo.as_change(branch="feat", number="", title=""), Settings(), "apollo")
     assert re.search(r"BEGIN BRANCH NAME \((\w+)\) -----\nfeat\n----- END BRANCH NAME \(\1\)", prompt)
-    assert "no pull request yet" in prompt and "PR TITLE" not in prompt and "#7" not in prompt
+    assert "no pull request title" in prompt and "PR TITLE" not in prompt and "#7" not in prompt
     assert "feat: the one commit message" in prompt
 
 
@@ -237,16 +238,17 @@ def test_one_failed_agent_leaves_the_gate_unverified_and_the_log_says_why(repo, 
         ({".kiro/steering/x.md": "x\n"}, False),
         ({"agents/artemis.md": "x\n"}, False),
         ({"docs/calc.py": "MOVED", "calc.py": None}, False),
+        ({"calc.md": "MOVED", "calc.py": None}, False),
     ],
     ids=[
         *("markdown", "text and a picture in docs", "code in docs", "the spec", "the rules", "another spec"),
         *("instructions for an agent", "more of them", "a tool's folder", "a persona", "code moved into docs"),
+        "a renamed file",
     ],
 )
 def test_apollo_sits_out_a_change_to_docs_alone(repo, claude, files, skipped) -> None:
-    if files.get("docs/calc.py"):
-        files = files | {"docs/calc.py": (repo.path / "calc.py").read_text()}
-    repo.change(files)
+    code = (repo.path / "calc.py").read_text()
+    repo.change({name: code if text == "MOVED" else text for name, text in files.items()})
     result = go(repo, claude, "artemis", "apollo")
     assert (result.data["apollo"].verdict == "SKIPPED") is skipped
     assert result.data["artemis"].verdict == "SHIP"
@@ -259,6 +261,15 @@ def test_apollo_stays_for_a_rules_file_however_it_is_named(repo, claude, rules) 
     repo.change({"docs/rules.md": "none\n"})
     result = review.run(repo.as_change(), review.Settings(claude=claude.path, rules_file=rules), ["artemis", "apollo"])
     assert result.data["apollo"].verdict == "ACCEPT"
+
+
+def test_apollo_reads_a_change_to_any_persona(repo, claude) -> None:
+    persona = (ROOT / "agents/apollo.md").read_text(encoding="utf-8")
+    (repo.path / "team").symlink_to("shared/bots")
+    repo.base({f"shared/bots/{name}.md": persona.replace("Apollo", name.title()) for name in ("artemis", "apollo")})
+    repo.change({"shared/bots/apollo.md": "# Apollo\nChanged.\n"})
+    settings = review.Settings(claude=claude.path, personas_path="team")
+    assert review.run(repo.as_change(), settings, ["artemis", "apollo"]).data["apollo"].verdict == "ACCEPT"
 
 
 def test_a_submodule_is_not_docs(repo, claude) -> None:
@@ -438,6 +449,13 @@ def test_specs_are_listed_for_apollo_only(repo) -> None:
         prompt = build_prompt(repo.as_change(), Settings(), agent)
         assert "BEGIN SPECS" not in prompt and "plans/slice" not in prompt, agent
     assert specs.MAX_TEXT == review.MAX_BODY_CHARS
+
+
+def test_characters_that_do_not_show_are_spelled_out_in_the_raw_verdict(repo, claude) -> None:
+    repo.change({"calc.py": "x = 1\n"})
+    claude.plan(verdict={"extra": "a\x9b31mb\u202ec"})
+    text = review.comment(repo.as_change(), go(repo, claude))
+    assert "a<U+009B>31mb<U+202E>c" in text and "\x9b" not in text and "\u202e" not in text
 
 
 def test_a_comment_too_long_for_github_is_cut_and_says_so(repo, claude) -> None:

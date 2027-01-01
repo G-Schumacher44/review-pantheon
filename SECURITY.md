@@ -28,8 +28,8 @@ There is no setting that loosens this.
   impossible. Treat a green result as a second opinion, and have a person look at a change from someone
   you don't trust.
 - **What your commits hold.** Anything in those three commits can be read, and a finding can quote it in the
-  comment. A secret that was committed in the past and since removed isn't in them, but treat it as leaked
-  anyway.
+  comment. A secret that was committed and since removed can still be in one of them, and is in the history
+  either way, so treat it as leaked.
 - **Claude Code itself.** The limits hold because Claude Code runs the tools it says it runs. A fault there
   could get past them. On the action its version is pinned. On your machine, keep it up to date.
 - **Your workflow file.** GitHub gives the job whatever permissions the workflow asks for, and a pull request
@@ -38,8 +38,9 @@ There is no setting that loosens this.
   result is UNVERIFIED. If it was shown only part of the change, the result says which files are missing, and
   isn't green. That goes for files over 10 MB, and for programs,
   archives and other files that hold more than text.
-- **Pictures, fonts, recordings and PDFs.** A reviewer is told that one was added or changed, and not what is
-  in it. That counts as having seen it.
+- **Pictures, fonts, recordings and PDFs.** A file counts as one by the ending of its name, unless it is plain
+  text or can be run. A reviewer is told that it was added or changed, and not what is in it. That counts as
+  having seen it. If it later gets another kind of name, or can be run, it is reviewed like a new file.
 
 ## What the action's job can do
 
@@ -50,11 +51,13 @@ There is no setting that loosens this.
 - **Who holds the GitHub token.** The step that posts the comment, and not the step that reviews. Use
   `persist-credentials: false` on the checkout step, as the examples do, so that the token isn't left in the
   checkout either.
+- **Your own runners.** Give each job a clean checkout, as GitHub's own runners do.
 - **What it downloads.** Claude Code, from the npm registry, in one pinned version that is checked against a
   hash kept in this repo. A runner with limited network access has to reach `registry.npmjs.org` as well as
   Claude.
-- **What is pinned for you.** Way A's workflow calls this action by a full commit SHA. `@v1` moves with each
-  release. Pin a SHA if you want to choose when you update.
+- **What is pinned for you.** Way A's workflow calls this action by a full commit SHA. Just after a release,
+  that can still be the release before it, with that one's limits and not the ones on this page. The
+  workflow's header names it. `@v1` moves with each release. Pin a SHA if you want to choose when you update.
 - **Credentials in the comment.** Known values and known shapes are taken out before it is posted. One that
   has been split up or encoded would get through.
 
@@ -66,14 +69,24 @@ named `pantheon`. Without it, a reviewer has no way to read the change, and ever
 ## Reviewers inside your editor
 
 `install.sh --claude`, `--cursor`, `--codex` and `--gemini` install entries that run `pantheon`, so the same
-limits apply there. **After an upgrade, re-run `install.sh` with the same flags**, `--user` included, and
-delete any file it lists as left unchanged.
+limits apply there. **After an upgrade, update your clone of this repo and re-run its `install.sh` with the
+same flags**, `--user` included. If it lists an agent, skill or command file of this project's as left
+unchanged, and it holds no changes that you want to keep, delete it and run `install.sh` again.
 
 ## Pull requests from the same repository
 
 A pull request from a branch of the same repository can change its own workflow file, including the
 one that runs this gate. GitHub also counts a skipped job as passing for a required check. So protect
-`.github/workflows/` with CODEOWNERS and required review.
+`.github/workflows/` with CODEOWNERS and required review. That guards the merge. The changed workflow
+already runs while the pull request is open, with the secrets that the repository gives it, so give push
+access only to people you would trust with those.
+
+**A review is for one commit and one base branch.** The comment names both. The gate workflows here list
+`edited` among their `types`, so a new base branch starts a new review. If yours doesn't list it, add it, and
+wait for that review before you merge.
+
+**The gate is no barrier to someone who can push.** For changes by people you don't trust that far, require a
+person's review.
 
 ## Fork pull requests
 
@@ -112,9 +125,10 @@ adopter inherits the workflow, not this repo's CI enforcement, so the prohibitio
   absent"](DESIGN.md#deliberately-absent) section covers why.
 
 What you *can* do with a fork contribution: review it yourself; bring the commits into the base repository as
-an ordinary same-repo PR, which is gated normally (a deliberate act of vouching, not a bypass); or check it
-out and run `pantheon gate --branch <base>` on your own machine. Read the diff yourself first, and look at
-what checking out and building a stranger's code can do on your machine. The review doesn't run any of it.
+an ordinary same-repo PR, which is gated normally (a deliberate act of vouching, not a bypass); or review it on your own machine without checking it out, as
+[docs/CLI.md](docs/CLI.md#what-gets-reviewed) shows. Read the diff yourself before you do the first: workflows
+that run on a push to your repository will run with its secrets. And before you check a stranger's code out or
+build it, remember what that can do on your machine. The review doesn't run any of it.
 
 **Pull requests opened by Dependabot aren't reviewed, and their check fails.** GitHub gives those runs no
 Actions secrets, so the credential check stops the job. See

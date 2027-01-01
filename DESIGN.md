@@ -186,6 +186,7 @@ unread. `pantheon.evidence` asks the run's own record instead.
   or a `.zip`, can't be shown in full. An approval of a change that adds or edits one is 🟡 at best.
 - **Nothing covered or opened: UNVERIFIED.** The reason shows as that agent's top finding. Red stays red. A
   record that is missing or unreadable counts as nothing opened. A change with no files in it isn't checked.
+- **A verdict comes last,** in a message of its own, once every answer is back. Any other is UNVERIFIED.
 - **Only part of it covered: 🟡, never 🟢.** The result names the files that the agent wasn't shown in full.
 - **The reviewer has no say in it.** It can't see the record or write to it, and nothing it says is taken as
   evidence.
@@ -312,7 +313,7 @@ CLI and Claude Code, which `pantheon` runs the review with.
 
 A gate run posts at most one comment: a bold signal line (🟢 clean pass / 🟡 review notes /
 🟠 NOT GATED, fail-closed / 🔴 blocked) with a one-sentence plain-language read on what that
-means for the merge, a verdict table (one row per agent — a docs-only skip or a same-run
+means for the merge, the branch it was reviewed against, a verdict table (one row per agent — a docs-only skip or a same-run
 failure shows up as its own loud row, never silently dropped), then a findings fold: human-
 readable per-agent sections — an identity line (agent, reviewed head SHA, verdict), the agent's
 own one-line summary, an overridden-verdict notice if the blocker invariant fired, and
@@ -418,14 +419,15 @@ same change. Both help, and neither is a guarantee. SECURITY.md lists what else 
 `pantheon gate --branch [BASE]` reviews the branch you are on and prints the verdict. It needs no pull
 request, no `gh` and no network of its own, so findings can be fixed before a PR exists.
 
+- **Another commit**, such as a pull request's, is `--commit <commit>`. It is read and never checked out.
 - **The base** is the one you type, or else the remote's default branch (`origin/HEAD`). If your clone doesn't
   know that one, it asks you to type it. Nothing on the branch can choose it.
 - **It reads commits.** With uncommitted changes in the tree it warns, and leaves them out.
 - **It stops rather than guess.** No commits of its own on the branch, or no `origin/BASE` here, is an
   error. It never fetches, so run `git fetch` first if the base has moved.
 
-To review a pull request on your own machine, check it out and name its base branch:
-`gh pr checkout <number> && pantheon gate --branch <base>`.
+To review a pull request on your own machine, fetch it and name its commit, as
+[docs/CLI.md](docs/CLI.md#what-gets-reviewed) shows. It is never checked out.
 
 ## Surface differences
 
@@ -434,7 +436,7 @@ identical tools. Differences are intentional, not oversights:
 
 | | CLI (`pantheon gate --branch`) | GitHub Action (`action.yml`) |
 |---|---|---|
-| Reviews | The branch you are on, against `origin/BASE`. | A pull request. In counsel mode, also a branch. |
+| Reviews | The branch you are on, or a commit you name, against `origin/BASE`. | A pull request. In counsel mode, also a branch. |
 | Result | Printed. The exit code is the gate's answer. | One comment on the PR, and the check. |
 | Configuration | `gate.conf` on the base branch, and flags. | `with:` inputs (`mode`, `agents`, `personas_path`, `rules_file`, `spec_file`, `model`, `post_comment`, and one credential). `github_token` and `execution` are accepted and do nothing. |
 | Claude Code | The one on your `PATH`, outside the repo. | A pinned version, downloaded and checked. |
@@ -499,8 +501,7 @@ repo's own PRs. Fork PRs get no secret, so they get the static checks only.
   below) — that's this repo's docs-publishing job, not the shipped gate.
 - No reviewers other than Claude Code. A reviewer has to be limited to reading the change, and that is
   only done for Claude Code.
-- No review of a stranger's PR by number from your own machine. `--branch` reviews what you checked out,
-  and the action reviews the rest.
+- No review of a PR by number. The CLI reviews commits that are in your clone, and the action reviews PRs.
 - No review of draft PRs.
 - **No `workflow_run` fork-PR gating.** The two-stage pattern (a secretless `pull_request` job
   uploads the diff as an artifact; a trusted `workflow_run` job reviews it) is GitHub's documented

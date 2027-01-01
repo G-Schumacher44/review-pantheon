@@ -207,6 +207,26 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# The same install with the script piped in, as curl does it.
+# ---------------------------------------------------------------------------
+section "--version $TAG: piped in"
+
+PREFIX_PIPED="$WORKDIR/prefix-piped"
+piped_out="$(cd "$NEUTRAL_DIR" && CURL_STUB_ASSETS="$ASSETS" PATH="$STUB_BIN:$PATH" bash -s -- --version "$TAG" --prefix "$PREFIX_PIPED" < "$ROOT/bootstrap.sh" 2>&1)"
+if [[ -x "$PREFIX_PIPED/venv/bin/pantheon" ]]; then
+  pass "--version $TAG: piped in, it installs the same"
+else
+  fail "--version $TAG: piped in, it didn't install: $piped_out"
+fi
+# shellcheck disable=SC2016
+if grep -q '^SCRIPT_FILE="\${BASH_SOURCE\[0\]:-}"$' "$ROOT/bootstrap.sh" \
+  && grep -q '^  local src="\$SCRIPT_FILE"$' "$ROOT/bootstrap.sh" && grep -q '^  python3 -I -m venv ' "$ROOT/bootstrap.sh"; then
+  pass "bootstrap.sh reads its own path at the top level and creates the venv with -I"
+else
+  fail "bootstrap.sh should read its own path at the top level and create the venv with -I"
+fi
+
+# ---------------------------------------------------------------------------
 # Mismatch path, end to end — same fetch, but SHA256SUMS is wrong. Must refuse before
 # extraction: bootstrap.sh exits nonzero and --prefix is never created/populated.
 # ---------------------------------------------------------------------------

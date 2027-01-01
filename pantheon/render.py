@@ -186,8 +186,11 @@ _CREDENTIAL_ENV_KEYS: tuple[str, ...] = (
 # The trailing-character-count floor (20) is well under every real token's actual length for all
 # of these formats, so it only ever UNDER-matches (consumes more of a long token, never rejects a
 # real one for being "too short") — chosen to avoid false positives on short, unrelated
-# alnum/underscore/hyphen runs that happen to start with one of these prefixes.
-_CREDENTIAL_SHAPE_RE = re.compile(r"(?:gh[psour]_|github_pat_|sk-ant-)[A-Za-z0-9_-]{20,}")
+# alnum/underscore/hyphen runs that happen to start with one of these prefixes. ghs_ has a longer
+# form too.
+_CREDENTIAL_SHAPE_RE = re.compile(
+    r"ghs_\d+_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+|(?:gh[psour]_|github_pat_|sk-ant-)[A-Za-z0-9_-]{20,}"
+)
 
 
 def _redact_credentials(text: str) -> str:
@@ -680,7 +683,12 @@ def overall_color(colors: Iterable[str]) -> str:
 
 
 def render_comment(
-    head_sha: str, agents: list[str], agent_data: dict, repo_root: str | None = None, raw: bool = True
+    head_sha: str,
+    agents: list[str],
+    agent_data: dict,
+    repo_root: str | None = None,
+    raw: bool = True,
+    base_branch: str = "",
 ) -> str:
     """The full combined-PR-comment markdown, as one string — mirrors
     ``pantheon_render_comment`` line for line. ``agent_data`` maps each agent name in ``agents``
@@ -703,6 +711,8 @@ def render_comment(
     headline, explain = _headline_lines(overall, found)
     lines.append(headline)
     lines.append(explain)
+    if base_branch:
+        lines.append(f"Reviewed as a change to '{sanitize_inline(base_branch, repo_root)}'.")
     lines.append("")
     lines.append("| Agent | Verdict | Top finding |")
     lines.append("|---|---|---|")
@@ -762,7 +772,7 @@ def render_comment(
             summary = d.top
         if not summary:
             summary = "no summary reported."
-        lines.append(sanitize_inline(summary, repo_root))
+        lines.append(f"Summary: {sanitize_inline(summary, repo_root)}")
         lines.append("")
 
         if d.invariant and d.reason:

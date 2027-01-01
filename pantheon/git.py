@@ -34,6 +34,8 @@ _OVERRIDES: tuple[str, ...] = (
     # Nothing here needs another machine. An object that a partial clone left out is an error.
     "protocol.allow=never",
     "diff.orderFile=/dev/null",
+    # Read the commits themselves.
+    "core.commitGraph=false",
 )
 
 
@@ -70,6 +72,7 @@ def clean_env() -> dict[str, str]:
         "GIT_OPTIONAL_LOCKS": "0",
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_GRAFT_FILE": "/dev/null/none",  # no grafts
         "GIT_TERMINAL_PROMPT": "0",
     }
     folder = _home or real_home_dir()

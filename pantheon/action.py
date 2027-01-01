@@ -52,16 +52,36 @@ def _sha(event: object, *keys: str) -> str:
     return value
 
 
+def _tip(repo: str, branch: object) -> str:
+    """The newest commit of a branch of the repo. It comes from the checkout, as in the CLI."""
+    if not isinstance(branch, str) or not branch:
+        raise ReviewError("the event doesn't say which branch to compare with")
+    try:
+        return review.commit_id(repo, f"refs/remotes/origin/{branch}")
+    except ReviewError as e:
+        raise ReviewError(
+            f"origin/{branch} isn't in this checkout. Set fetch-depth: 0 on the actions/checkout step"
+        ) from e
+
+
+def _fork(repo: str, base: str, head: str, branch: object) -> str:
+    fork = review.fork_point(repo, base, head)
+    if fork == head:
+        raise ReviewError(f"there is nothing to review: every commit here is already on {branch}")
+    return fork
+
+
 def pull_request_change(event: object, repo: str, name: str) -> Change:
-    base = review.commit_id(repo, _sha(event, "pull_request", "base", "sha"))
+    branch = _dig(event, "pull_request", "base", "ref")
+    base = _tip(repo, branch)
     head = review.commit_id(repo, _sha(event, "pull_request", "head", "sha"))
     return Change(
         repo=repo,
         name=name,
         head=head,
-        fork=review.fork_point(repo, base, head),
+        fork=_fork(repo, base, head, branch),
         base=base,
-        base_branch=str(_dig(event, "pull_request", "base", "ref") or ""),
+        base_branch=str(branch),
         number=str(_dig(event, "pull_request", "number") or ""),
         title=str(_dig(event, "pull_request", "title") or ""),
         body=str(_dig(event, "pull_request", "body") or ""),
@@ -72,17 +92,15 @@ def dispatched_change(event: object, repo: str, name: str) -> Change:
     """Counsel started by hand, on a branch. The base is the default branch: its tip for the rules, and the
     fork point for the diff."""
     branch = _dig(event, "repository", "default_branch")
-    if not isinstance(branch, str) or not branch:
-        raise ReviewError("the event doesn't say what this repo's default branch is")
+    base = _tip(repo, branch)
     head = review.commit_id(repo, "HEAD")
-    base = review.commit_id(repo, f"refs/remotes/origin/{branch}")
     return Change(
         repo=repo,
         name=name,
         head=head,
-        fork=review.fork_point(repo, base, head),
+        fork=_fork(repo, base, head, branch),
         base=base,
-        base_branch=branch,
+        base_branch=str(branch),
         branch=os.environ.get("GITHUB_REF_NAME", "") or "(unnamed)",
     )
 

@@ -10,7 +10,9 @@ name: review-pantheon
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # "edited" covers a new title, description or base branch. Don't make it conditional in the job's "if":
+    # GitHub counts a skipped job as passed.
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read

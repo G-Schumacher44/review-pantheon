@@ -32,8 +32,8 @@ def _git(repo: str | None, *args: str) -> str | None:
 # --- What is under review ------------------------------------------------------------------------------
 
 
-def branch_change(repo: str, base_branch: str) -> Change:
-    """The checked-out branch against ``origin/<base_branch>``.
+def branch_change(repo: str, base_branch: str, commit: str | None = None) -> Change:
+    """The checked-out branch, or ``commit``, against ``origin/<base_branch>``.
 
     The base branch supplies the rules, so it is the one typed, or else the remote's own default, and never
     something a file on the branch under review says. The rules come from its tip and not from the fork
@@ -54,21 +54,25 @@ def branch_change(repo: str, base_branch: str) -> Change:
             f"origin/{base_branch} isn't here. Fetch it first (`git fetch origin {base_branch}`), or name another "
             "base with `--branch <BASE>`"
         )
-    head = review.commit_id(repo, "HEAD")
+    if commit == "":  # an unset variable in a script, and no reason to review something else
+        raise ReviewError("--commit needs a commit")
+    head = review.commit_id(repo, commit or "HEAD")
     base = review.commit_id(repo, remote_ref)
     fork = review.fork_point(repo, base, head)
     if fork == head:
         raise ReviewError(
-            f"there is nothing to review: HEAD has no commit that isn't on origin/{base_branch}. This reviews "
-            "commits, so commit your work first"
+            f"there is nothing to review: {commit or 'HEAD'} has no commit that isn't on origin/{base_branch}"
+            + ("" if commit else ". This reviews commits, so commit your work first")
         )
-    uncommitted = _git(repo, *git.filters_off(repo), "status", "--porcelain", "--ignore-submodules=dirty")
+    uncommitted = not commit and _git(
+        repo, *git.filters_off(repo), "status", "--porcelain", "--ignore-submodules=dirty"
+    )
     if uncommitted:
         note(
             f"warning: {len(uncommitted.splitlines())} uncommitted change(s) here. This reviews commits up to "
             f"{head[:8]}, so they aren't covered"
         )
-    branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
+    branch = "" if commit else _git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "HEAD"
     return Change(
         repo=repo,
         name=os.path.basename(repo),
@@ -76,7 +80,7 @@ def branch_change(repo: str, base_branch: str) -> Change:
         fork=fork,
         base=base,
         base_branch=base_branch,
-        branch=f"(no branch, at {head[:8]})" if branch == "HEAD" else branch,
+        branch=f"(no branch, at {head[:8]})" if branch in ("", "HEAD") else branch,
     )
 
 
@@ -114,8 +118,10 @@ def load_conf(change: Change) -> dict[str, str]:
 def _refuse_removed(args: argparse.Namespace) -> None:
     if args.pr is not None:
         raise ReviewError(
-            "--pr was removed in 0.6.0. To review a pull request here, check it out and use --branch:\n"
-            "  gh pr checkout <number> && pantheon gate --branch <its base branch>\n"
+            "--pr was removed in 0.6.0. To review a pull request here, fetch it and name its commit:\n"
+            "  git fetch origin && git fetch origin +pull/42/head:refs/pantheon/42 &&\n"
+            "    pantheon gate --branch main --commit refs/pantheon/42\n"
+            "42 stands for its number, and main for the branch it goes into.\n"
             "To review every pull request, use the GitHub Action (docs/SETUP.md)"
         )
     if args.provider not in ("", "claude"):
@@ -133,7 +139,10 @@ def _refuse_removed(args: argparse.Namespace) -> None:
 def run_gate(args: argparse.Namespace, panel: tuple[str, ...] = ()) -> int:
     _refuse_removed(args)
     if args.branch is None:
-        raise ReviewError("say what to review: --branch [BASE] reviews the current branch")
+        raise ReviewError(
+            "say what to review: --branch [BASE] compares the current branch, or the --commit you name, with "
+            "origin/BASE"
+        )
     if args.agents and not panel:
         review.parse_agents(args.agents)
     timeout = review.timeout_from_env()
@@ -141,7 +150,7 @@ def run_gate(args: argparse.Namespace, panel: tuple[str, ...] = ()) -> int:
         repo = git.repo_root()
     except git.GitError as e:
         raise ReviewError(f"can't tell which repository to review: {e}") from e
-    change = branch_change(repo, args.branch)
+    change = branch_change(repo, args.branch, args.commit)
     conf = load_conf(change)
     agents = list(panel) or review.parse_agents(args.agents or conf.get("agents", review.DEFAULT_AGENTS))
     settings = Settings(
@@ -198,6 +207,11 @@ def build_parser() -> argparse.ArgumentParser:
             const="",
             metavar="BASE",
             help="Review the current branch against origin/BASE. BASE is the remote's default branch if left out.",
+        )
+        command.add_argument(
+            "--commit",
+            metavar="COMMIT",
+            help="Review COMMIT and what led to it, not the current branch. Nothing is checked out.",
         )
         if name == "gate":
             command.add_argument(
