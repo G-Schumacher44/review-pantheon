@@ -68,8 +68,9 @@ checkout brings its settings and instructions into the folder you work in.
 git fetch origin && git fetch origin +pull/42/head:refs/pantheon/42 && pantheon gate --branch 'main' --commit refs/pantheon/42
 ```
 
-Put its number in place of 42, and the branch it goes into in place of `main`, in single quotes. Run it
-as the one command it is: if a fetch fails, nothing is reviewed.
+Put its number in place of 42, and the branch it goes into in place of `main`, in single quotes. Use a
+branch name only if it has nothing but letters, digits, `/`, `.`, `_` and `-`. Otherwise stop and ask the
+user. Run it as the one command it is: if a fetch fails, nothing is reviewed.
 
 ## 2. Reading the combined verdict
 
