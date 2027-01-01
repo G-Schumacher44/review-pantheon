@@ -228,6 +228,10 @@ def test_every_entry_uses_commit_for_a_pull_request() -> None:
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "gh pr checkout" not in text and "FETCH_HEAD" not in text, name
     assert (ROOT / "install.sh").read_text(encoding="utf-8").count(FETCH) == 2
+    says = "Use a branch name only if it has nothing but letters, digits, `/`, `.`, `_` and `-`. Otherwise stop"
+    for name, count in (("install.sh", 2), ("skills/gate/SKILL.md", 1)):
+        text = (ROOT / name).read_text(encoding="utf-8").replace("\\`", "`")
+        assert " ".join(text.split()).count(says) == count, name
 
 
 def test_uncommitted_work_is_pointed_out(repo, run) -> None:
